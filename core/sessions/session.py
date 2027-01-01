@@ -21,6 +21,7 @@ from core.sessions._types import (
     SessionReadBatch,
     SessionReadCursor,
     SessionRunAdmission,
+    SessionRunHistory,
     SessionRunRecord,
     SessionRunResult,
     SessionStatusSnapshot,
@@ -734,12 +735,10 @@ class ChatSession:
     ) -> SessionReadBatch | None:
         return await self._store.run_async(self.load_since, cursor)
 
-    async def load_run_history_async(
-        self,
-    ) -> tuple[list[ChatMessage], SessionReadCursor, JsonObject]:
-        """Return active history and own-audit Usage for a cold Run snapshot."""
+    async def load_run_history_async(self, *, full: bool = False) -> SessionRunHistory:
+        """Read a cold Run snapshot, including the entire current view for an edit."""
         return await self._store.run_async(
-            self._store.run_history, self.address, self.generation_id
+            self._store.run_history, self.address, self.generation_id, full=full
         )
 
     def delete(self) -> None:

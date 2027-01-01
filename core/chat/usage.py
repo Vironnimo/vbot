@@ -815,13 +815,17 @@ def projected_request_input(context_usage: Mapping[str, Any]) -> RequestInput:
 def latest_context_window(messages: Sequence[ChatMessage]) -> int | None:
     """Return the window of the Model that last answered in the Session, if recorded."""
     for message in reversed(messages):
-        if message.role != "assistant" or not isinstance(message.usage, dict):
-            continue
+        if window := assistant_context_window(message):
+            return window
+    return None
+
+
+def assistant_context_window(message: ChatMessage) -> int | None:
+    """Return an Assistant's recorded positive Context window."""
+    if message.role == "assistant" and isinstance(message.usage, dict):
         projection = message.usage.get("context_usage")
         if isinstance(projection, dict):
-            window = _optional_non_negative_int(projection.get("context_window"))
-            if window:
-                return window
+            return _optional_non_negative_int(projection.get("context_window")) or None
     return None
 
 

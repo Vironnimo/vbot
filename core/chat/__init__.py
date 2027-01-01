@@ -10,7 +10,6 @@ if TYPE_CHECKING:
     from core.chat._effort_epoch import EffortState
     from core.chat._external_run import ExternalRun
     from core.chat._message_history import (
-        checkpoint_ordinal,
         compaction_projection_without_active_skills,
         effective_compaction_messages,
         has_unconsumed_skill_activation,
@@ -94,7 +93,6 @@ _EXPORT_MODULES = {
     "is_compaction_plan_note": "core.chat._plan_followup",
     "latest_compaction_checkpoint": "core.chat._message_history",
     "project_compaction_messages": "core.chat._message_history",
-    "checkpoint_ordinal": "core.chat._message_history",
     "has_unconsumed_skill_activation": "core.chat._message_history",
     "reply_surface_from_note": "core.chat._message_history",
     "AgentArgument": "core.chat.commands",
@@ -154,7 +152,6 @@ __all__ = [
     "is_compaction_plan_note",
     "latest_compaction_checkpoint",
     "project_compaction_messages",
-    "checkpoint_ordinal",
     "has_unconsumed_skill_activation",
     "reply_surface_from_note",
     "AgentArgument",

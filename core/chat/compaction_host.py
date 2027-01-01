@@ -342,6 +342,8 @@ class ChatCompactionHost:
         checkpoint: ChatMessage,
         session_messages: list[ChatMessage],
         session: ChatSession,
+        *,
+        ordinal: int,
     ) -> ChatMessage:
         announced = await self.sessions.metadata_value_async(
             session.address, SCRATCH_ANNOUNCED_META_KEY
@@ -362,6 +364,7 @@ class ChatCompactionHost:
                 plan,
                 self._dependencies.local_date_reminder,
                 active_work,
+                ordinal=ordinal,
             ),
         )
 

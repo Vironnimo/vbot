@@ -435,7 +435,10 @@ async def create_run_execution_context(
             ),
         )
         if project_id is None and temporary_source is None:
-            loaded_project_id = latest_project_tool_context_id(session_snapshot.active_messages)
+            loaded_project_id = (
+                latest_project_tool_context_id(session_snapshot.active_messages)
+                or session_snapshot.prefix.project_id
+            )
             if loaded_project_id is not None:
                 await requests._apply_project_skill_context(context, loaded_project_id)
         return context

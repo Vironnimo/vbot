@@ -42,6 +42,7 @@ if TYPE_CHECKING:
         SeenSkillsUpdate,
         SessionReadBatch,
         SessionReadCursor,
+        SessionRunHistory,
         SessionRunRecord,
         SessionRunResult,
         SessionToolResultText,
@@ -360,11 +361,11 @@ class _HistoryTransactions(_StoreTransactions):
         return None if delta is None else _store_history.read_batch(delta)
 
     def run_history(
-        self, address: SessionAddress, expected_generation_id: str | None
-    ) -> tuple[list[ChatMessage], SessionReadCursor, JsonObject]:
+        self, address: SessionAddress, expected_generation_id: str | None, *, full: bool = False
+    ) -> SessionRunHistory:
         return self._read_decoded(
             lambda connection: _store_history.run_history(
-                connection, address, expected_generation_id
+                connection, address, expected_generation_id, full=full
             )
         )
 

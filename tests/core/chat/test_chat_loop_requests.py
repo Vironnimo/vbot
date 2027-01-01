@@ -1227,7 +1227,7 @@ async def test_import_transition_is_persisted_once_before_the_first_model_reques
     from core.chat.imported_history import IMPORT_REMINDER_PREFIX
     from core.external_history.records import ExternalEntry
 
-    runtime = _runtime(tmp_path, _answers(2), allowed_tools=[])
+    runtime = _runtime(tmp_path, _answers(3), allowed_tools=[])
     session = runtime.chat_sessions.get(SESSION)
     imported = ExternalEntry(
         "tool",
@@ -1242,13 +1242,24 @@ async def test_import_transition_is_persisted_once_before_the_first_model_reques
     loop = build_chat_loop(runtime)
     await loop.send("coder", "continue", session_id="session-one")
     await loop.send("coder", "next", session_id="session-one")
+    session.append(
+        ChatMessage.compaction_checkpoint(
+            summary="Continued",
+            projection=[],
+            compacted_token_count=10,
+            context_tokens_before=50,
+            context_tokens_after=10,
+        )
+    )
+    await build_chat_loop(runtime).send("coder", "after compaction", session_id="session-one")
     notes = [
         m
         for m in session.load()
         if m.role == "note" and str(m.content).startswith(IMPORT_REMINDER_PREFIX)
     ]
     assert len(notes) == 1
-    for request in runtime.adapter.requests:
+    assert IMPORT_REMINDER_PREFIX not in json.dumps(runtime.adapter.requests[-1])
+    for request in runtime.adapter.requests[:2]:
         text = json.dumps(request, ensure_ascii=False)
         assert IMPORT_REMINDER_PREFIX in text
         assert "foreign-result" in text

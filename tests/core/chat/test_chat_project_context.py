@@ -322,6 +322,17 @@ async def test_persisted_project_load_restores_the_skill_scope_of_its_session_on
     missing = next(message for message in loaded.load() if message.tool_call_id == "call-missing")
     assert json.loads(str(missing.content))["error"]["code"] == "project_not_found"
     assert _loaded_skills(runtime, "loaded") == []
+    # Continuing the warm Run history must keep the last Project selection
+    # even after Compaction removes its Tool Result from Context.
+    loaded.append(
+        ChatMessage.compaction_checkpoint(
+            summary="Project work",
+            projection=[],
+            compacted_token_count=12,
+            context_tokens_before=30,
+            context_tokens_after=10,
+        )
+    )
     project_available = True
     await loop.send("coder", "Continue Project work", session_id="loaded")
     loaded_resolutions = list(resolutions)

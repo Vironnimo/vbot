@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from dataclasses import replace
@@ -10,9 +11,17 @@ from pathlib import Path
 import pytest
 
 from core.chat import ChatMessage
+from core.chat.content_blocks import FileBlock, MediaBlock
 from core.chat.messages import ToolCall, ToolCallRejection
 from core.database import DatabaseFormatError, open_database
-from core.sessions import ChatSessionManager, ToolResultFacts, ToolResultPayload, _store_codec
+from core.sessions import (
+    IMPORT_REMINDER_PREFIX,
+    ChatSessionManager,
+    RunHistoryPrefix,
+    ToolResultFacts,
+    ToolResultPayload,
+    _store_codec,
+)
 from core.sessions import _store_compression as compression
 from core.sessions._store_attachments import snapshot_references
 from core.sessions._store_compression import (
@@ -78,9 +87,9 @@ async def test_compressed_payloads_keep_history_and_materialized_forks_exact(
         },
     )
     assert session.load() == [assistant, tool]
-    history, cursor, _usage = await session.load_run_history_async()
-    assert history == [assistant, tool]
-    assert cursor.last_message_id == tool.id
+    history = await session.load_run_history_async()
+    assert history.messages == [assistant, tool]
+    assert history.cursor.last_message_id == tool.id
     inspection = manager.inspection_page(session.address)
     assert inspection["entries"][-1]["arguments"].startswith('{"body":"Wiederholbarer Text')
     with closing(sqlite3.connect(manager._store.path)) as connection:
@@ -114,6 +123,137 @@ async def test_compressed_payloads_keep_history_and_materialized_forks_exact(
     fork = manager.get((await manager.fork(session.address)).address)
     manager.delete(session.address)
     assert fork.load_active() == [assistant, tool]
+
+
+@pytest.mark.asyncio
+async def test_run_history_keeps_only_context_and_prefix_facts_across_forks(
+    manager: ChatSessionManager,
+) -> None:
+    session = manager.create("coder")
+    original = ChatMessage.user("Original")
+    imported = replace(ChatMessage.user("old"), external_history={"source": "external"})
+    image = MediaBlock("media", "att_original", "one.png", "image/png", image_reference=2**64 + 7)
+    project = ChatMessage.assistant(
+        model="model",
+        content=None,
+        reasoning=_LARGE,
+        tool_calls=[ToolCall("project", "project", {}), ToolCall("invalid", "project", {})],
+    )
+    session.append_many(
+        [
+            original,
+            imported,
+            ChatMessage.note(IMPORT_REMINDER_PREFIX + "seen"),
+            ChatMessage.user([image, FileBlock("file", "att_file", "two.png", "image/png")]),
+            project,
+        ]
+    )
+    session.assistant_message_id = project.id
+    loaded = {"status": "loaded", "project_id": "shop", "context": _LARGE}
+    window = ChatMessage.assistant(
+        model="model",
+        content="old answer",
+        usage={"input_tokens": 8, "context_usage": {"context_window": 1234}},
+    )
+    carrier = ChatMessage.assistant(
+        model="model", content=None, tool_calls=[ToolCall("read", "read", {})]
+    )
+    session.append_many(
+        [
+            ChatMessage.tool(
+                tool_call_id="project",
+                name="project",
+                content=json.dumps({"ok": True, "data": loaded}),
+            ),
+            ChatMessage.tool(tool_call_id="invalid", name="project", content='{"ok":false}'),
+            window,
+            ChatMessage.note("elided"),
+            carrier,
+        ]
+    )
+    session.assistant_message_id = carrier.id
+    result = ChatMessage.tool(tool_call_id="read", name="read", content="pending")
+    first = ChatMessage.compaction_checkpoint(
+        summary="old",
+        projection=[],
+        compacted_token_count=42,
+        context_tokens_before=100,
+        context_tokens_after=15,
+    )
+    newer = replace(ChatMessage.user([image]), external_history={"source": "retained"})
+    latest = replace(first, id="second")
+    session.append_many([result, first, newer, latest])
+    fork = manager.get((await manager.fork(session.address)).address)
+    session.apply_edit(original.id, [ChatMessage.user("Replaced")])
+    tail = ChatMessage.note("after fork")
+    fork.append(tail)
+    history = await fork.load_run_history_async()
+    assert history.messages == [window, carrier, result, newer, latest, tail]
+    assert history.prefix == RunHistoryPrefix(
+        checkpoints=1,
+        image_count=1,
+        highest_image_reference=2**64 + 7,
+        project_id="shop",
+        import_sources=frozenset({"external"}),
+        transition_seen=True,
+    )
+    assert history.usage["input_tokens"] == 0
+    complete = await fork.load_run_history_async(full=True)
+    assert complete.cursor == history.cursor
+    assert complete.messages == fork.load_active()
+    assert complete.prefix == RunHistoryPrefix()
+    assert [complete.messages[i] for i in history.sequences] == history.messages
+    manager.delete(session.address)
+    detached = await fork.load_run_history_async()
+    assert detached.messages == history.messages
+    assert detached.prefix == history.prefix
+    # Without a post-Compaction size, Usage still needs the preceding anchor
+    # and every subsequent entry, even the Note before this new checkpoint.
+    unsized = ChatMessage.compaction_checkpoint(
+        summary="old format", projection=[], compacted_token_count=40
+    )
+    fork.append(unsized)
+    assert (await fork.load_run_history_async()).messages == [*history.messages, unsized]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ordinary", [True, False])
+async def test_run_history_omits_programmatic_output_but_keeps_project_order(
+    manager: ChatSessionManager,
+    ordinary: bool,
+) -> None:
+    session = manager.create("coder")
+    before = [ChatMessage.assistant(model="model", content="answer")] if ordinary else []
+    child = replace(
+        ChatMessage.assistant(
+            model="model",
+            content=None,
+            tool_calls=[ToolCall("read", "read", {}), ToolCall("load", "project", {})],
+        ),
+        programmatic=True,
+        parent_tool_call_id="outer",
+    )
+    session.append_many([*before, ChatMessage.user("old"), child])
+    session.assistant_message_id = child.id
+    output = replace(
+        ChatMessage.tool(tool_call_id="read", name="read", content=_LARGE),
+        programmatic=True,
+        parent_tool_call_id="outer",
+    )
+    project = replace(
+        output,
+        tool_call_id="load",
+        name="project",
+        content='{"ok":true,"data":{"status":"loaded","project_id":"shop"}}',
+    )
+    fresh = ChatMessage.user("new")
+    checkpoint = ChatMessage.compaction_checkpoint(
+        summary="after", projection=[], compacted_token_count=2
+    )
+    session.append_many([output, project, fresh, checkpoint])
+    history = await session.load_run_history_async()
+    assert history.messages == [*before, child, *([project] if ordinary else []), fresh, checkpoint]
+    assert history.prefix.project_id == (None if ordinary else "shop")
 
 
 @pytest.mark.usefixtures("current_format_data_directory")

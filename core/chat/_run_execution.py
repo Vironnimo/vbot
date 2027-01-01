@@ -243,21 +243,27 @@ class RunExecution:
         key = (sessions.history_id, generation)
         async with sessions.write_lock(session.address):
             entry = self._history.pop(key, None)
-            if entry is None:
-                snapshot = await _SessionSnapshot.load(session)
+            if entry is not None:
+                self._history_bytes -= entry[1]
+            # An edit can target any earlier User message, even one hidden by
+            # a checkpoint. Validate it against the complete current view.
+            if entry is None or edit_message_id is not None:
+                snapshot = await _SessionSnapshot.load(session, full=edit_message_id is not None)
             else:
-                snapshot, weight = entry
-                self._history_bytes -= weight
+                snapshot = entry[0]
                 await snapshot.refresh(session)
                 snapshot.forget_arrived_notes()
-                snapshot.pending_edit_message_id = None
             if edit_message_id is not None:
                 snapshot.begin_edit(edit_message_id)
 
         async def cache_at_completion(_status: RunStatus) -> None:
             # Run end finalizers and Tool tasks have settled. The next Run still
             # validates this cursor; the terminal summary itself arrives as a delta.
-            if len(snapshot.active_lineage) > _HISTORY_CACHE_MESSAGES:
+            # An abandoned edit still holds the complete pre-edit view.
+            if (
+                snapshot.pending_edit_message_id is not None
+                or len(snapshot.active_lineage) > _HISTORY_CACHE_MESSAGES
+            ):
                 return
             weight = await snapshot.cache_weight(_HISTORY_CACHE_BYTES)
             if weight > _HISTORY_CACHE_BYTES:
@@ -367,7 +373,8 @@ class RunExecution:
                     await context.session_snapshot.refresh(session)
                     if (
                         transition := import_transition_note(
-                            context.session_snapshot.active_messages
+                            context.session_snapshot.active_messages,
+                            context.session_snapshot.prefix,
                         )
                     ) is not None:
                         session.add_note(transition)
@@ -432,6 +439,7 @@ class RunExecution:
                                     ),
                                 ),
                                 context.session_snapshot.active_messages,
+                                context.session_snapshot.prefix,
                             ),
                             sender=request.sender,
                             input_origin=request.input_origin,

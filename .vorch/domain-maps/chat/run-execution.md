@@ -60,6 +60,8 @@ Before each child dispatch, the current Skill-context callback refreshes the Pro
 
 `_SessionSnapshot` serializes cursor reads, durable writes and delta application with a Run-local mutex. The scope-reentrant Session write lock alone does not serialize concurrent child Tasks; without the snapshot mutex, parallel programmatic Tool calls would apply overlapping deltas more than once (`test_parallel_script_calls_apply_each_durable_history_delta_once`).
 
+After a committed checkpoint or edit, `_trimmed_history` folds older Messages into the same prefix as a fresh Run read (`sessions/history-api.md` -> Read cursors). When a cursor cannot continue, Chat identifies new arrivals by canonical sequence, since the window can shift. At completion `RunExecution` caches up to eight Session snapshots with at most 4,096 Messages each and an estimated 32 MiB combined. An edit always loads the complete current view and an abandoned edit never enters this cache.
+
 Scratch announcements are optional preparation after the first valid request
 is built (`tools/scratch.md`). An unavailable folder leaves that request intact;
 the Scratch owner logs the condition. Failures while persisting or adding the

@@ -13,7 +13,6 @@ from core.chat.usage import (
     ContextTarget,
     RequestContextEstimate,
     RequestContextUsage,
-    aggregate_session_usage,
     latest_session_context_usage,
     projected_request_input,
 )
@@ -62,6 +61,11 @@ _LOGGER = get_logger("compaction.coordination")
 # Commit attempts of one automatic checkpoint: each absorbs the notes that landed
 # while the previous attempt was projecting the post-Compaction request.
 AUTO_COMPACTION_COMMIT_ATTEMPTS = 3
+
+
+def _next_checkpoint_ordinal(messages: list[ChatMessage], omitted: int) -> int:
+    """Count the entire current view before a commit can trim the Run snapshot."""
+    return omitted + sum(message.role == "compaction_checkpoint" for message in messages) + 1
 
 
 @dataclass(frozen=True)
@@ -133,6 +137,8 @@ class CompactionRunHost(Protocol):
         checkpoint: ChatMessage,
         session_messages: list[ChatMessage],
         session: ChatSession,
+        *,
+        ordinal: int,
     ) -> ChatMessage: ...
 
     async def prepare_manual_prompt_refresh(self, run: Run, agent: Any, request: Any) -> object: ...
@@ -247,10 +253,10 @@ class CompactionRunCoordinator:
         # checkpoint is stamped below.
         compaction_started_perf = time.perf_counter()
         try:
-            own_messages, messages, snapshot_cursor = await self._load_compaction_snapshot(
-                run, session
-            )
-            context_usage = latest_session_context_usage(messages)
+            async with self._host.sessions.write_lock(session.address):
+                history = await session.load_run_history_async()
+            ordinal = _next_checkpoint_ordinal(history.messages, history.prefix.checkpoints)
+            context_usage = latest_session_context_usage(history.messages)
             if context_usage is not None:
                 run.terminal_payload_extras["context_usage"] = context_usage
             announced = emit_compaction_started(run, context_usage)
@@ -267,25 +273,24 @@ class CompactionRunCoordinator:
                 agent,
                 session,
                 compaction_service,
-                messages=messages,
-                snapshot_cursor=snapshot_cursor,
+                history=history,
+                ordinal=ordinal,
                 settings=settings,
                 compaction_started_perf=compaction_started_perf,
                 instruction=instruction,
                 temporary_binding=temporary_binding,
             )
             committed = True
-            messages.append(checkpoint)
-            own_messages.append(checkpoint)
             emit_compaction_completed(
                 run,
-                messages,
+                history.messages,
                 checkpoint,
+                ordinal=ordinal,
                 trigger="manual",
                 reason="command",
                 input_tokens=context_tokens_before,
             )
-            run.terminal_payload_extras["session_usage"] = aggregate_session_usage(own_messages)
+            run.terminal_payload_extras["session_usage"] = history.usage
             run.terminal_payload_extras["checkpoint_id"] = checkpoint.id
             return checkpoint
         except asyncio.CancelledError:
@@ -306,21 +311,6 @@ class CompactionRunCoordinator:
                 name="compaction",
                 args={"run_id": run.id, "trigger": "manual"},
             )
-
-    async def _load_compaction_snapshot(
-        self,
-        run: Run,
-        session: ChatSession,
-    ) -> tuple[list[ChatMessage], list[ChatMessage], SessionReadCursor]:
-        """Load the own audit and the current view in one snapshot, without racing an append."""
-        session_address = SessionAddress(
-            project_id=run.project_id, agent_id=run.agent_id, session_id=run.session_id
-        )
-        async with self._host.sessions.write_lock(session_address):
-            snapshot = await session.load_since_async()
-        if snapshot is None:
-            raise AssertionError("A full Session snapshot must always produce a cursor")
-        return list(snapshot.messages), list(snapshot.active_messages), snapshot.cursor
 
     async def maybe_auto_compact_state(
         self,
@@ -458,6 +448,9 @@ class CompactionRunCoordinator:
             return await after_stale_request()
         try:
             session_messages = list(context.session_snapshot.active_messages)
+            ordinal = _next_checkpoint_ordinal(
+                session_messages, context.session_snapshot.prefix.checkpoints
+            )
             # The next Model step of this Run must read a freshly loaded Skill before
             # Compaction digests it; a user request compacts without waiting.
             if (
@@ -562,6 +555,7 @@ class CompactionRunCoordinator:
                     checkpoint,
                     session_messages,
                     session,
+                    ordinal=ordinal,
                 )
                 checkpoint = checkpoint.with_compaction_duration_ms(
                     duration_ms=round((time.perf_counter() - compaction_started_perf) * 1000)
@@ -663,8 +657,9 @@ class CompactionRunCoordinator:
             accounting.reset()
             emit_compaction_completed(
                 run,
-                context.session_snapshot.active_messages,
+                session_messages,
                 committed_checkpoint,
+                ordinal=ordinal,
                 trigger=trigger,
                 reason=reason,
                 input_tokens=input_tokens,

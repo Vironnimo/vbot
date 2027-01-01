@@ -16,7 +16,7 @@ if TYPE_CHECKING:
     from core.compaction import CompactionService, CompactionSettings
     from core.compaction.run_coordination import CompactionRunHost
     from core.runs import Run
-    from core.sessions import ChatSession, SessionReadCursor, TemporarySessionBinding
+    from core.sessions import ChatSession, SessionRunHistory, TemporarySessionBinding
 
 
 _LOGGER = get_logger("compaction.coordination")
@@ -29,14 +29,15 @@ async def commit_manual_compaction(
     session: ChatSession,
     compaction_service: CompactionService,
     *,
-    messages: list[ChatMessage],
-    snapshot_cursor: SessionReadCursor,
+    history: SessionRunHistory,
+    ordinal: int,
     settings: CompactionSettings,
     compaction_started_perf: float,
     instruction: str | None,
     temporary_binding: TemporarySessionBinding | None,
 ) -> tuple[ChatMessage, int]:
     """Return the stored checkpoint and the token count of the request it replaced."""
+    messages = history.messages
     request = await host.materialize_manual_request(
         run,
         agent,
@@ -101,6 +102,7 @@ async def commit_manual_compaction(
         checkpoint,
         messages,
         session,
+        ordinal=ordinal,
     )
     checkpoint = checkpoint.with_compaction_duration_ms(
         duration_ms=round((time.perf_counter() - compaction_started_perf) * 1000)
@@ -134,7 +136,7 @@ async def commit_manual_compaction(
         run,
         session,
         checkpoint,
-        since=snapshot_cursor,
+        since=history.cursor,
         prompt_refresh=prompt_refresh,
         request_state=projected_state,
     )

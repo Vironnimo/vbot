@@ -249,19 +249,6 @@ def latest_compaction_checkpoint(
     return None
 
 
-def checkpoint_ordinal(messages: Sequence[_records.ChatMessage], checkpoint_id: str) -> int | None:
-    """Return a checkpoint's one-based chronological ordinal."""
-    ordinal = 0
-    matched = None
-    for message in messages:
-        if message.role != "compaction_checkpoint":
-            continue
-        ordinal += 1
-        if message.id == checkpoint_id:
-            matched = ordinal
-    return matched
-
-
 def finalize_checkpoint_guidance(
     checkpoint: _records.ChatMessage,
     *,

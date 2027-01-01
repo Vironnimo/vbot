@@ -130,8 +130,9 @@ def _finalize_compaction_checkpoint(
     plan: StoredPlan | None,
     local_date_reminder: Callable[[Sequence[ChatMessage]], str | None],
     active_work: ActiveWorkSnapshot | None = None,
+    *,
+    ordinal: int,
 ) -> ChatMessage:
-    ordinal = sum(message.role == "compaction_checkpoint" for message in session_messages) + 1
     kept_note_ids = [scratch_note_id]
     if goal_open:
         kept_note_ids.append(latest_goal_note_id(session_messages))

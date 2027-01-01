@@ -6,11 +6,12 @@ from collections.abc import Sequence
 
 from core.chat.messages import ChatMessage
 from core.chat.wire_shaping import quote_external_value
+from core.sessions import IMPORT_REMINDER_PREFIX, RunHistoryPrefix
 
-IMPORT_REMINDER_PREFIX = "[imported-conversation] "
 
-
-def import_transition_note(messages: Sequence[ChatMessage]) -> str | None:
+def import_transition_note(
+    messages: Sequence[ChatMessage], prefix: RunHistoryPrefix | None = None
+) -> str | None:
     """Return the note until the transition itself is persisted.
 
     Inspect canonical lineage, including original entries before Compaction. The
@@ -18,7 +19,9 @@ def import_transition_note(messages: Sequence[ChatMessage]) -> str | None:
     input can already be persisted by admission, before this Run starts.
     Forks made before that input receive their own transition; later forks inherit it.
     """
-    sources: set[str] = set()
+    if prefix is not None and prefix.transition_seen:
+        return None
+    sources: set[str] = set(prefix.import_sources) if prefix is not None else set()
     for message in messages:
         if message.external_history is not None:
             sources.add(str(message.external_history["source"]))

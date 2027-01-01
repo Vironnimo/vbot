@@ -149,8 +149,13 @@ def project_tool_context_id(message: ChatMessage) -> str | None:
         or not isinstance(message.content, str)
     ):
         return None
+    return project_id_from_tool_result(message.content)
+
+
+def project_id_from_tool_result(content: str) -> str | None:
+    """Read a successful Project load from its stored Tool result envelope."""
     try:
-        envelope = json.loads(message.content)
+        envelope = json.loads(content)
     except json.JSONDecodeError:
         return None
     if not isinstance(envelope, dict) or envelope.get("ok") is not True:
@@ -169,6 +174,21 @@ def latest_project_tool_context_id(messages: list[ChatMessage]) -> str | None:
         if project_id := project_tool_context_id(message):
             return project_id
     return None
+
+
+def image_reference_stats(messages: Sequence[ChatMessage]) -> tuple[int, int]:
+    """Count User images and find the highest assigned number, including gaps."""
+    from core.chat.content_blocks import MediaBlock
+
+    count = highest = 0
+    for message in messages:
+        if not isinstance(message.content, list):
+            continue
+        for block in message.content:
+            if isinstance(block, MediaBlock) and block.media_type.startswith("image/"):
+                count += 1
+                highest = max(highest, block.image_reference or 0)
+    return count, highest
 
 
 def _skill_contexts(messages: list[ChatMessage]) -> dict[str, str]:

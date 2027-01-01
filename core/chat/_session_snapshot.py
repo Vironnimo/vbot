@@ -12,18 +12,27 @@ from typing import Any, Protocol
 from core.chat._message_history import effective_compaction_messages
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.messages import ChatMessage, JsonObject
-from core.chat.usage import add_session_turn_usage, aggregate_session_usage
+from core.chat.usage import (
+    _latest_context_anchor_index,
+    add_session_turn_usage,
+    aggregate_session_usage,
+    assistant_context_window,
+)
 from core.chat.wire_shaping import notes_missing_from_request, request_tail_notes
 from core.providers.reasoning import ReasoningReplayPolicy
 from core.sessions import (
+    IMPORT_REMINDER_PREFIX,
     ChatSession,
     PromptEpoch,
+    RunHistoryPrefix,
     SeenSkillsUpdate,
     SessionReadBatch,
     SessionReadCursor,
     ToolResultFacts,
     editable_session_message_index,
+    latest_project_tool_context_id,
 )
+from core.sessions.history import PROJECT_TOOL_MESSAGE_NAME, image_reference_stats
 
 
 class _HistoryWrite(Protocol):
@@ -43,6 +52,7 @@ class _SessionSnapshot:
     session_usage: JsonObject
     cursor: SessionReadCursor
     active_lineage: list[ChatMessage]
+    prefix: RunHistoryPrefix = RunHistoryPrefix()
     pending_edit_message_id: str | None = None
     _arrived_note_ids: set[str] = field(default_factory=set, init=False, repr=False)
     _weighed_messages: int = field(default=0, init=False, repr=False)
@@ -53,7 +63,7 @@ class _SessionSnapshot:
 
     @property
     def active_messages(self) -> list[ChatMessage]:
-        """Return current lineage, including an admitted edit not yet persisted."""
+        """Return the Run's history window, excluding a pending edit's replaced tail."""
         active = self.active_lineage
         if self.pending_edit_message_id is None:
             return active
@@ -65,9 +75,9 @@ class _SessionSnapshot:
         self.pending_edit_message_id = message_id
 
     @classmethod
-    async def load(cls, session: ChatSession) -> _SessionSnapshot:
-        messages, cursor, usage = await session.load_run_history_async()
-        return cls(session_usage=usage, cursor=cursor, active_lineage=messages)
+    async def load(cls, session: ChatSession, *, full: bool = False) -> _SessionSnapshot:
+        history = await session.load_run_history_async(full=full)
+        return cls(history.usage, history.cursor, history.messages, history.prefix)
 
     async def refresh(self, session: ChatSession) -> list[ChatMessage] | None:
         """Advance to the Session's newest entry.
@@ -145,12 +155,13 @@ class _SessionSnapshot:
                 subagent_reply_target=subagent_reply_target,
             )
             self.pending_edit_message_id = None
+            self.prefix = RunHistoryPrefix()
             self.session_usage = await _CHAT_TRANSFORM_WORKERS.run(
                 aggregate_session_usage, batch.messages
             )
             self.active_lineage = list(batch.active_messages)
-            self._weighed_messages = self._retained_bytes = 0
             self.cursor = batch.cursor
+            await self._trim_history()
 
     async def commit_checkpoint(
         self,
@@ -250,13 +261,20 @@ class _SessionSnapshot:
         written: Collection[str] = (),
     ) -> None:
         if batch is None:
-            replacement = await self.load(session)
-            # Detaching a fork invalidates the cursor but preserves the visible
-            # prefix. Earlier edits can leave gaps in the sequence numbers.
-            arrived: Sequence[ChatMessage] = replacement.active_lineage[len(self.active_lineage) :]
-            self.session_usage = replacement.session_usage
+            replacement = await session.load_run_history_async(
+                full=self.pending_edit_message_id is not None
+            )
+            # A checkpoint can have shifted the window since the last read.
+            # Canonical positions survive gaps from edits and fork detachment.
+            arrived: Sequence[ChatMessage] = [
+                message
+                for seq, message in zip(replacement.sequences, replacement.messages, strict=True)
+                if seq >= self.cursor.next_seq
+            ]
+            self.session_usage = replacement.usage
             self.cursor = replacement.cursor
-            self.active_lineage = replacement.active_lineage
+            self.active_lineage = replacement.messages
+            self.prefix = replacement.prefix
             self._weighed_messages = self._retained_bytes = 0
         else:
             for message in batch.messages:
@@ -265,11 +283,88 @@ class _SessionSnapshot:
             arrived = batch.active_messages
             self.active_lineage.extend(arrived)
             self.cursor = batch.cursor
+            if self.pending_edit_message_id is None and any(
+                message.role == "compaction_checkpoint" for message in arrived
+            ):
+                await self._trim_history()
         self._arrived_note_ids.update(
             message.id
             for message in arrived
             if message.role == "note" and message.id not in written
         )
+
+    async def _trim_history(self) -> None:
+        """Release superseded Context even when many checkpoints land in one Run."""
+        self.active_lineage, self.prefix = await _CHAT_TRANSFORM_WORKERS.run(
+            _trimmed_history, self.active_lineage, self.prefix
+        )
+        self._weighed_messages = self._retained_bytes = 0
+
+
+def _trimmed_history(
+    messages: list[ChatMessage], prefix: RunHistoryPrefix
+) -> tuple[list[ChatMessage], RunHistoryPrefix]:
+    """Advance the same window as a cold Run read, without reloading any payload."""
+    checkpoint = next(
+        (i for i in reversed(range(len(messages))) if messages[i].role == "compaction_checkpoint"),
+        None,
+    )
+    if checkpoint is None or checkpoint == 0:
+        return messages, prefix
+    anchor = _latest_context_anchor_index(messages)
+    lower = min(anchor, checkpoint) if anchor is not None else checkpoint
+    # A checkpoint can omit the newest unconsumed Tool batch. Keep its
+    # ordinary Assistant and results even across consecutive checkpoints.
+    # For Steers, even a programmatic Assistant ends the batch of fresh Users.
+    assistant = carrier = None
+    for i in reversed(range(checkpoint)):
+        if messages[i].role == "assistant":
+            if assistant is None:
+                assistant = i
+            if not messages[i].programmatic:
+                carrier = i
+                break
+    window = next(
+        (i for i in reversed(range(len(messages))) if assistant_context_window(messages[i])),
+        None,
+    )
+    retained: list[ChatMessage] = []
+    omitted: list[ChatMessage] = []
+    for i, message in enumerate(messages[:lower]):
+        if (
+            i in (assistant, carrier, window)
+            or (message.role == "user" and (assistant is None or i > assistant))
+            or (
+                message.role == "tool"
+                and carrier is not None
+                and i > carrier
+                and (not message.programmatic or message.name == PROJECT_TOOL_MESSAGE_NAME)
+            )
+        ):
+            retained.append(message)
+        else:
+            omitted.append(message)
+    retained.extend(messages[lower:])
+    count, highest = image_reference_stats(omitted)
+    sources = set(prefix.import_sources)
+    seen = prefix.transition_seen
+    for message in omitted:
+        if message.external_history is not None:
+            sources.add(str(message.external_history["source"]))
+        elif (
+            message.role == "note"
+            and isinstance(message.content, str)
+            and message.content.startswith(IMPORT_REMINDER_PREFIX)
+        ):
+            seen = True
+    return retained, RunHistoryPrefix(
+        checkpoints=prefix.checkpoints + sum(m.role == "compaction_checkpoint" for m in omitted),
+        image_count=prefix.image_count + count,
+        highest_image_reference=max(prefix.highest_image_reference, highest),
+        project_id=latest_project_tool_context_id(omitted) or prefix.project_id,
+        import_sources=frozenset(sources),
+        transition_seen=seen,
+    )
 
 
 def _retained_history_bytes(messages: Sequence[ChatMessage], limit: int) -> int:
