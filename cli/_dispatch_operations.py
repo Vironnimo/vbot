@@ -76,6 +76,7 @@ from cli.performance_management import (
     performance_recordings,
     performance_status,
 )
+from cli.performance_report import performance_evidence, performance_report
 from cli.prompt_management import (
     prompt_create,
     prompt_remove,
@@ -793,6 +794,10 @@ def dispatch_performance_command(
         return performance_heap(instance, args.top)
     if args.command == "history":
         return performance_history(instance, args.hours, args.at, args.metric)
+    if args.command == "report":
+        return performance_report(instance, args.hours, args.compare)
+    if args.command == "evidence":
+        return performance_evidence(instance, args.evidence_id)
     raise ValueError(f"Unsupported performance command: {args.command}")
 
 

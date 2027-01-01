@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import heapq
 import json
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -32,6 +32,8 @@ _RETENTION_ERRORS = LoggedConditions()
 HISTORY_DIRECTORY = "history"
 REASON_INTERVAL = "interval"
 REASON_SHUTDOWN = "shutdown"
+# Never stored: the window still being measured.
+REASON_OPEN = "open"
 MAX_WINDOW_STALLS = 20
 _FILE_SUFFIX = ".jsonl"
 _STALL_SAMPLES = 3
@@ -172,12 +174,11 @@ def read_history(
     until: datetime | None,
     limit: int,
     names: Collection[str] | None,
-    distributions: bool = False,
 ) -> dict[str, Any]:
     """Return the newest ``limit`` windows that overlap ``since``..``until``, oldest first.
 
     With ``names``, each window keeps only those metrics, sources, counters and
-    gauges. ``distributions`` keeps the metrics' buckets for combining windows.
+    gauges.
     """
     windows: list[dict[str, Any]] = []
     since_day = None if since is None else since.astimezone(UTC).date()
@@ -211,8 +212,7 @@ def read_history(
             if until is not None and started_at > until:
                 continue
             record = _filtered(record, names)
-            if not distributions:
-                _drop_distributions(record)
+            _drop_distributions(record)
             candidate = (ended_at, position, record)
             if len(newest) < remaining:
                 heapq.heappush(newest, candidate)
@@ -226,6 +226,38 @@ def read_history(
         "complete": not incomplete_days,
         "incomplete_days": sorted(incomplete_days),
     }
+
+
+def stored_windows(
+    directory: Path, *, since: datetime | None = None
+) -> Iterator[dict[str, Any] | None]:
+    """Yield the whole windows that end after ``since`` one by one, oldest first.
+
+    A record or day that cannot be read yields ``None``. Only one day's lines
+    and one window are in memory at a time.
+    """
+    since_day = None if since is None else since.astimezone(UTC).date()
+    try:
+        days = _day_files(directory)
+    except OSError:
+        yield None
+        return
+    for day, path in reversed(days):
+        if since_day is not None and day < since_day:
+            continue
+        try:
+            lines = path.read_bytes().split(b"\n")
+        except OSError:
+            yield None
+            continue
+        for line in lines:
+            if not line.strip():
+                continue
+            window = _parse_window(line)
+            if window is None:
+                yield None
+            elif since is None or window[1] > since:
+                yield window[2]
 
 
 def _drop_distributions(window: dict[str, Any]) -> None:

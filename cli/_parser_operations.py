@@ -28,6 +28,7 @@ from core.performance import (
     DEFAULT_ALLOCATION_SECONDS,
     DEFAULT_HEAP_TOP,
     DEFAULT_RECORDING_SECONDS,
+    DEFAULT_REPORT_HOURS,
     HISTORY_RETENTION_DAYS,
     MAX_ALLOCATION_SECONDS,
     MAX_HEAP_TOP,
@@ -1017,4 +1018,40 @@ def _add_performance_parsers(
             "Show the windows containing this ISO 8601 time. Add --metric to select measurements. "
             "Use an offset if it occurs twice locally."
         ),
+    )
+    report_parser = _add_command_parser(
+        performance_subparsers,
+        "report",
+        PERFORMANCE_HELP["report"],
+        example="performance report --hours 48",
+    )
+    report_parser.add_argument(
+        "--hours",
+        type=int,
+        default=DEFAULT_REPORT_HOURS,
+        metavar="<hours>",
+        help=(
+            f"How far back to report (1-{HISTORY_RETENTION_DAYS * 24}). "
+            f"Omit for {DEFAULT_REPORT_HOURS}."
+        ),
+    )
+    report_parser.add_argument(
+        "--compare",
+        metavar="<build>",
+        help=(
+            "Compare with all measurements of this vBot build: its version, or at least "
+            "7 characters of its revision. Omit to compare with the equally long period before."
+        ),
+    )
+    evidence_parser = _add_command_parser(
+        performance_subparsers,
+        "evidence",
+        PERFORMANCE_HELP["evidence"],
+        example="performance evidence",
+    )
+    evidence_parser.add_argument(
+        "evidence_id",
+        nargs="?",
+        metavar="<id>",
+        help="Show this diagnosis in full. Omit to list all of them.",
     )

@@ -25,8 +25,9 @@ from collections import deque
 from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
+from itertools import chain
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Self
@@ -44,10 +45,12 @@ from core.performance._history import (
     HISTORY_DIRECTORY,
     MAX_WINDOW_STALLS,
     REASON_INTERVAL,
+    REASON_OPEN,
     REASON_SHUTDOWN,
     WindowStart,
     append_window,
     read_history,
+    stored_windows,
     window_record,
 )
 from core.performance._limits import (
@@ -55,6 +58,7 @@ from core.performance._limits import (
     DEFAULT_HEAP_TOP,
     DEFAULT_HISTORY_WINDOWS,
     DEFAULT_RECORDING_SECONDS,
+    DEFAULT_REPORT_HOURS,
     HISTORY_INTERVAL_SECONDS,
     HISTORY_RETENTION_DAYS,
     MAX_HEAP_TOP,
@@ -86,8 +90,10 @@ from core.performance._recording import (
     new_recording_id,
     write_recording,
 )
+from core.performance._report import Period, build_report, matches_build
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates, without_lone_surrogates
+from core.utils.timestamps import parse_timestamp
 
 _LOGGER = get_logger("performance")
 
@@ -104,6 +110,7 @@ _STALL_WARNING_INTERVAL_S = 30.0
 _STALL_WARNING_FRAMES = 5
 _STALL_WARNING_PROJECT_FRAMES = 3
 _GC_SPAN_MIN_MS = 1.0
+_MAX_HOURS = HISTORY_RETENTION_DAYS * 24
 
 
 class _Sink:
@@ -672,6 +679,57 @@ class PerformanceService:
             **history,
         }
 
+    async def report(
+        self, *, hours: int = DEFAULT_REPORT_HOURS, compare: str | None = None
+    ) -> dict[str, Any]:
+        """Rank what stands out in the last ``hours``, including the window still open.
+
+        The baseline is the equally long period before, or every stored window
+        of the build ``compare`` names by version or revision.
+        """
+        if not isinstance(hours, int) or isinstance(hours, bool) or not 1 <= hours <= _MAX_HOURS:
+            raise ValueError(f"hours must be an integer from 1 to {_MAX_HOURS}")
+        return await self._workers.run(self._report, hours, compare)
+
+    def _report(self, hours: int, compare: str | None) -> dict[str, Any]:
+        now = datetime.now(UTC)
+        since = now - timedelta(hours=hours)
+        period, baseline, others = Period(), Period(), Period()
+        complete = True
+        oldest = None if compare is not None else since - timedelta(hours=hours)
+        for window in chain(
+            stored_windows(self._history_dir, since=oldest), filter(None, [self._open_window()])
+        ):
+            if window is None:
+                complete = False
+                continue
+            recent = parse_timestamp(window["ended_at"]) > since
+            if compare is None:
+                target = period if recent else baseline
+            elif matches_build(window.get("build"), compare):
+                target = baseline
+            else:
+                target = period if recent else others
+            try:
+                target.add(window)
+            except KeyError, TypeError, ValueError, AttributeError:
+                complete = False
+        if compare is not None and not baseline.windows:
+            known = {**others.builds, **period.builds}
+            names = ", ".join(" ".join(filter(None, key)) for key in known) or "none"
+            raise ValueError(f"compare must name a build with stored windows; stored: {names}")
+        return {
+            "hours": hours,
+            "compare": compare,
+            "complete": complete,
+            **build_report(period, baseline),
+            "evidence": [
+                row
+                for row in list_evidence(self._evidence_dir)
+                if parse_timestamp(row["taken_at"]) > since
+            ],
+        }
+
     def start_recording(
         self,
         *,
@@ -824,6 +882,32 @@ class PerformanceService:
                 build=self._build,
             )
             self._append_pending_window()
+
+    def _open_window(self) -> dict[str, Any] | None:
+        """Return the window measured so far without ending it."""
+        with self._window_lock:
+            start = self._window
+            if start is None:
+                return None
+            metrics = _SINK.metrics
+            gauges, gauges_max = metrics.window_gauges()
+            with self._stall_lock:
+                stalls = list(self._window_stalls)
+                dropped = self._window_stalls_dropped
+            return window_record(
+                start,
+                ended_at=datetime.now(UTC),
+                reason=REASON_OPEN,
+                process_started_at=_SINK.started_at,
+                histograms=metrics.histograms(),
+                counters=metrics.counters(),
+                gauges=gauges,
+                gauges_max=gauges_max,
+                stalls=stalls,
+                stalls_dropped=dropped,
+                sources=_SINK.sources.current(),
+                build=self._build,
+            )
 
     def _append_pending_window(self) -> None:
         """Publish the retained window; only success releases its measurements."""

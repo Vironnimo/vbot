@@ -7,7 +7,9 @@ Event Loop stalls and the active recording. ``performance.recording_start`` /
 ``performance.memory`` reads the process tree's private memory. The
 ``performance.allocations_*`` handlers control Python allocation sampling.
 ``performance.heap`` counts the objects the garbage collector tracks, and
-``performance.history`` reads the stored window summaries. File and census
+``performance.history`` reads the stored window summaries,
+``performance.report`` ranks what stands out in them, and
+``performance.evidence`` reads the diagnoses the server saved by itself. File and census
 work runs inside the Runtime-owned performance service, off the Event Loop.
 ``performance.client_report`` merges a WebUI client's batched measurements
 into the process sink under ``webui.*`` names.
@@ -28,6 +30,8 @@ from core.performance import (
     DEFAULT_HEAP_TOP,
     DEFAULT_HISTORY_WINDOWS,
     DEFAULT_RECORDING_SECONDS,
+    DEFAULT_REPORT_HOURS,
+    HISTORY_RETENTION_DAYS,
     MAX_ALLOCATION_SECONDS,
     MAX_HEAP_TOP,
     MAX_HISTORY_NAMES,
@@ -192,6 +196,28 @@ async def _history(state: Any, params: JsonObject) -> JsonObject:
         )
     except ValueError as exc:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, f"params.{exc}") from exc
+
+
+async def _report(state: Any, params: JsonObject) -> JsonObject:
+    method = "performance.report"
+    _reject_unsupported(params, rpc_request_fields(method), method)
+    hours = _optional_positive_integer(params, "hours", max_value=HISTORY_RETENTION_DAYS * 24)
+    compare = _optional_string(params, "compare")
+    try:
+        return await _performance(state).report(
+            hours=DEFAULT_REPORT_HOURS if hours is None else hours, compare=compare
+        )
+    except ValueError as exc:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"params.{exc}") from exc
+
+
+async def _evidence(state: Any, params: JsonObject) -> JsonObject:
+    method = "performance.evidence"
+    _reject_unsupported(params, rpc_request_fields(method), method)
+    try:
+        return await _performance(state).evidence(_optional_string(params, "evidence_id"))
+    except ValueError as exc:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
 
 
 def _optional_timestamp(params: JsonObject, key: str) -> datetime | None:
@@ -408,5 +434,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "performance.allocations_stop": _allocations_stop,
         "performance.heap": _heap,
         "performance.history": _history,
+        "performance.report": _report,
+        "performance.evidence": _evidence,
         "performance.client_report": _client_report,
     }
