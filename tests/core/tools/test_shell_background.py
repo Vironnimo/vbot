@@ -5,9 +5,11 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import errno
+import gc
 import json
 import os
 import re
+import weakref
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
@@ -350,6 +352,7 @@ async def test_a_steer_moves_a_command_only_two_seconds_after_its_start(
     context = dataclasses.replace(
         shell.context(),
         _background_wait_hook=partial(run.register_tool_background, "call-a"),
+        cancel_registration_hook=partial(run.register_tool_cancel, "call-a"),
     )
     call = asyncio.create_task(
         dispatch_as_executor(
@@ -370,6 +373,18 @@ async def test_a_steer_moves_a_command_only_two_seconds_after_its_start(
     if ending == "ends":
         process.exit(0)
         assert data(await shell.returned(call))["status"] == "exited"
+        # The Run drops both controls at call end. The grace timer and
+        # background offer must release the ToolContext without cyclic GC.
+        retained = weakref.ref(context)
+        del context
+        enabled = gc.isenabled()
+        gc.disable()
+        try:
+            run.clear_tool_cancel("call-a")
+            assert retained() is None
+        finally:
+            if enabled:
+                gc.enable()
         return
     if ending == "steer-withdrawn":
         steered = False

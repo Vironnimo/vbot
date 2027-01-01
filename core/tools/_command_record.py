@@ -132,9 +132,9 @@ class CommandRecord:
         self.owner = owner
         self.origin_run_id = origin_run_id
         self.execution_owner = execution_owner
-        self._process = process
+        self._live_process: CommandProcess | None = process
         self._pid = process.pid
-        self._tree = process.tree
+        self._powershell_error: bool | None = None
         self._command = command
         self._description = description
         self._workdir = workdir
@@ -238,6 +238,12 @@ class CommandRecord:
     def delivery_body(self) -> str | None:
         return self._delivery.body
 
+    @property
+    def _process(self) -> CommandProcess:
+        """Only live operations need the process, its pipes and its tree."""
+        assert self._live_process is not None
+        return self._live_process
+
     def report(self) -> CommandReport:
         now = self._services.monotonic()
         facts = self._facts
@@ -254,7 +260,11 @@ class CommandRecord:
             description=self._description,
             workdir=self._workdir,
             ssh_host=self._ssh_host,
-            powershell_error=self._process.powershell_error,
+            powershell_error=(
+                self._live_process.powershell_error
+                if self._live_process is not None
+                else self._powershell_error
+            ),
             ended=self.ended,
             finished=self.finished,
             exit_code=self._exit_code,
@@ -472,7 +482,7 @@ class CommandRecord:
                 return True
             self._freeze_exits()
             try:
-                self._tree.terminate()
+                self._process.tree.terminate()
             except OSError:
                 self._log_abandoned(self._running_now())
                 return False
@@ -787,19 +797,24 @@ class CommandRecord:
     def _release(self) -> None:
         # The supervisor can observe exit before a worker confirms its kill.
         # Keep both handles alive until every admitted kill finishes.
-        if any(not task.done() for task in self._kills):
+        process = self._live_process
+        if process is None or any(not task.done() for task in self._kills):
             return
         with contextlib.suppress(Exception):
-            self._tree.close()
+            process.tree.close()
         with contextlib.suppress(Exception):
-            self._process.close()
+            process.close()
+        # The report outlives the process. close() freezes any final host signal.
+        with contextlib.suppress(Exception):
+            self._powershell_error = process.powershell_error
+        self._live_process = None
 
     async def _tree_facts(self) -> ProcessTreeFacts | None:
         """The command's processes now, without the console host; None when unknown."""
         if self.finished:
             return self._facts
         try:
-            facts: ProcessTreeFacts = await self._services.run_blocking(self._tree.facts)
+            facts: ProcessTreeFacts = await self._services.run_blocking(self._process.tree.facts)
         except Exception:
             if not self._facts_failing:
                 self._facts_failing = True
@@ -847,7 +862,7 @@ class CommandRecord:
         if self._exits_before_stop is not None:
             return False
         try:
-            self._exits_before_stop = self._tree.exit_count()
+            self._exits_before_stop = self._process.tree.exit_count()
         except Exception:
             return False
         return True
@@ -856,7 +871,7 @@ class CommandRecord:
         """The command's processes still running, without the console host; None
         when unknown. Blocks."""
         try:
-            running = self._tree.facts().running
+            running = self._process.tree.facts().running
         except Exception:
             return None
         return tuple(process for process in running if process.name.lower() != _CONSOLE_HOST)
@@ -866,7 +881,7 @@ class CommandRecord:
 
         Once begun, the kill runs to its end even when the caller is cancelled.
         """
-        kill = asyncio.ensure_future(self._services.stop_blocking(self._tree.terminate))
+        kill = asyncio.ensure_future(self._services.stop_blocking(self._process.tree.terminate))
         self._kills.add(kill)
         kill.add_done_callback(self._release_after_kill)
         try:

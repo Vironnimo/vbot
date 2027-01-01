@@ -612,6 +612,18 @@ def _attached_transport_type() -> type[Any]:
             waiting = self._loop._proactor.wait_for_handle(int(popen._handle))
             waiting.add_done_callback(exited)
 
+        def _call_connection_lost(self, exc: Exception | None) -> None:
+            # Only here have the process and every pipe finished. The Proactor
+            # otherwise keeps a 64 KiB read buffer in each disconnected pipe's
+            # cycle with its protocol, even after the Process is gone.
+            try:
+                super()._call_connection_lost(exc)
+            finally:
+                for fd in (1, 2):
+                    pipe = self.get_pipe_transport(fd)
+                    if pipe is not None:
+                        pipe.set_protocol(None)
+
     return AttachedWindowsSubprocessTransport
 
 
