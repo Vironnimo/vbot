@@ -8,6 +8,7 @@ import errno
 import os
 import re
 import threading
+import weakref
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -538,15 +539,19 @@ async def test_transcript_keeps_the_first_and_the_last_characters_of_any_output(
 
 
 @pytest.mark.asyncio
-async def test_foreground_output_is_published_until_the_command_moves_to_the_background(
+@pytest.mark.parametrize("background", [False, True])
+async def test_foreground_output_is_published_and_released_when_the_call_ends(
     harness: Harness,
+    background: bool,
 ) -> None:
     published: list[str] = []
 
     async def on_output(text: str) -> None:
         published.append(text)
 
+    callback = weakref.ref(on_output)
     command_id, process = await harness.launch(on_output=on_output)
+    del on_output
     process.write("a\n")
     await turns()
     process.write("b\n")
@@ -555,8 +560,15 @@ async def test_foreground_output_is_published_until_the_command_moves_to_the_bac
     await harness.advance(0.5)
     assert published == ["a", "a\nb"]
 
-    harness.manager.to_background(command_id, deliver=False)
-    process.write("c\n")
-    await harness.advance(1.0)
+    if background:
+        harness.manager.to_background(command_id, deliver=False)
+        process.write("c\n")
+        await harness.advance(1.0)
+        assert harness.manager.latest_output(command_id, 2) == "b\nc"
+    else:
+        process.exit(0)
+        await harness.finish(command_id)
+        assert harness.manager.latest_output(command_id, 2) == "a\nb"
     assert published == ["a", "a\nb"]
-    assert harness.manager.latest_output(command_id, 2) == "b\nc"
+    # The report remains available, but the callback can own a whole Run.
+    assert callback() is None

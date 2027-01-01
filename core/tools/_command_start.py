@@ -147,7 +147,6 @@ class CommandStart:
             origin_run_id=self.origin_run_id,
             execution_owner=self.execution_owner,
             formatter=self.formatter,
-            on_output=self.on_output,
             output=output,
             log_path=lease.path if lease is not None else None,
             services=replace(services, run_blocking=run_blocking, stop_blocking=stop_blocking),

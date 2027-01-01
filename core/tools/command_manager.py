@@ -805,7 +805,7 @@ class CommandManager:
         if self._checkpoints is not None and generation_id is not None:
             self._checkpoints.bind(record.command_id, generation_id, permissions=permissions)
         self._records[record.command_id] = record
-        record.start()
+        record.start(on_output=call.on_output)
         return record
 
     def _new_command_id(self) -> str:
