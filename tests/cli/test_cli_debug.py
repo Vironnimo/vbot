@@ -34,7 +34,8 @@ def test_debug_traces_prints_one_row_per_trace(rpc: FakeRpc, run_cli: RunCli) ->
         "provider_id": "openai",
         "model_id": "",
     }
-    rpc.reply("debug.trace_list", {"traces": [trace]})
+    slow = {**trace, "slow_ms": 31_000}
+    rpc.reply("debug.trace_list", {"traces": [trace, slow]})
 
     code, out, _err = run_cli("debug", "traces")
 
@@ -42,7 +43,9 @@ def test_debug_traces_prints_one_row_per_trace(rpc: FakeRpc, run_cli: RunCli) ->
     assert rpc.calls == [("debug.trace_list", {})]
     assert out.splitlines()[1:] == [
         "- id=abc123 type=model_probe timestamp=2026-06-11T08:00:00+00:00 "
-        "duration_ms=412 provider=openai model=-"
+        "duration_ms=412 provider=openai model=-",
+        "- id=abc123 type=model_probe timestamp=2026-06-11T08:00:00+00:00 "
+        "duration_ms=412 provider=openai model=- slow_first_output_ms=31000",
     ]
 
 

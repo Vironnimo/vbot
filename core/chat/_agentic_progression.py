@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from core.attachments import AttachmentStore
 from core.chat._model_step import ModelStepBoundary
 from core.chat._request_media import shrink_media_request
+from core.chat._request_timeline import RequestTimeline
 from core.chat._run_state import refresh_run_permissions
 from core.chat._step_commit import FinalAnswer, StepCommit
 from core.chat._step_inputs import StepInputs
@@ -35,7 +36,7 @@ from core.chat.usage import projected_request_input
 from core.chat.wire_shaping import ModelFacingHistory, _parse_response_tool_calls
 from core.debug import DebugContext
 from core.extensions import SessionRequestContext
-from core.performance import Measurement, count, measure, record_span, session_track
+from core.performance import Measurement, measure, record_span, session_track
 from core.permissions import PermissionBoundary
 from core.providers.adapter import (
     ProviderAdapter,
@@ -51,7 +52,6 @@ from core.runs import RunInterruptedError
 from core.sessions import SessionWriteLeaseScope
 from core.usage import last_request_usage, request_token_count
 from core.utils.logging import get_logger
-from core.utils.retry import TransportObserver, TransportPhase
 
 if TYPE_CHECKING:
     from core.chat._request_builder import RequestBuilder
@@ -94,22 +94,6 @@ def _reduce_image_upload(
 # Allow late input during preparation and again during Compaction. A steady
 # stream of new messages must still let the Model see the ones already taken.
 _MAX_STEERING_REBUILDS = 2
-
-
-def _record_payload(
-    track: str, run_id: str, iteration: int, has_images: bool, payload: dict[str, int | str]
-) -> TransportObserver:
-    args = {"run_id": run_id, "iteration": iteration}
-    count(
-        "provider.image_request" if has_images else "provider.request_without_images",
-        track=track,
-        args={**args, **payload},
-    )
-
-    def observe(phase: TransportPhase, started: float, ended: float) -> None:
-        record_span(f"provider.{phase}", started, ended=ended, track=track, args=args)
-
-    return observe
 
 
 def _response_metrics(message: ChatMessage) -> dict[str, int]:
@@ -312,17 +296,24 @@ class AgenticProgression:
                 context.request_build_started = build_started
                 continue
 
-            target.adapter.set_debug_context(
-                DebugContext(
-                    run_id=run.id,
-                    agent_id=run.agent_id,
-                    session_id=run.session_id,
-                    provider_id=target.provider_id,
-                    connection_id=target.connection_id,
-                    model_id=target.model_id,
-                    streaming=True,
-                    iteration_number=request_iteration_number,
-                )
+            debug_context = DebugContext(
+                run_id=run.id,
+                agent_id=run.agent_id,
+                session_id=run.session_id,
+                provider_id=target.provider_id,
+                connection_id=target.connection_id,
+                model_id=target.model_id,
+                streaming=True,
+                iteration_number=request_iteration_number,
+            )
+            target.adapter.set_debug_context(debug_context)
+            timeline = RequestTimeline(
+                run,
+                track=track,
+                iteration=request_iteration_number,
+                model=measured_model(target.model_reference),
+                started=build_started,
+                keep_traces=partial(target.adapter.keep_slow_debug_traces, debug_context),
             )
             _LOGGER.debug(
                 "Iteration %d requested (run=%s model=%s messages=%d)",
@@ -450,6 +441,7 @@ class AgenticProgression:
                             source=measured_model(target.model_reference),
                         ) as response,
                         _exclude_unsent_request(response),
+                        timeline.sending(has_images=request_estimate.has_images),
                     ):
                         if request_estimate.has_images:
                             response.annotate(
@@ -493,13 +485,7 @@ class AgenticProgression:
                             connection_id=target.connection_id,
                             recovery=context.recovery,
                             message_id=assistant_message_id,
-                            on_payload=partial(
-                                _record_payload,
-                                track,
-                                run.id,
-                                request_iteration_number,
-                                request_estimate.has_images,
-                            ),
+                            timeline=timeline,
                             on_tool_calls=start_tool_calls if tool_round is not None else None,
                             on_tool_preview=tool_round.preview if tool_round is not None else None,
                             effort=state.effort,
@@ -520,7 +506,10 @@ class AgenticProgression:
                             # this unused Tool round and delivers the late input.
                             steering_rebuilds += 1
                             break
-                        response.annotate(**_response_metrics(assistant_step.message))
+                        metrics = _response_metrics(assistant_step.message)
+                        response.annotate(**metrics)
+                        metrics.pop("first_token_ms", None)
+                        timeline.finish(metrics)
                 except ProviderContextOverflowError:
                     # Only establishment failures reach here. A fatal break after
                     # visible output or started Tools returns a step for persistence.

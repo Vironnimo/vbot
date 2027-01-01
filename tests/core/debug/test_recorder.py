@@ -323,6 +323,19 @@ class TestLifecycle:
             }
             assert trace["response"]["body"] == request_id
 
+    def test_a_slow_request_marks_every_capture_of_its_own_context(self, recorder, store):
+        for iteration in (1, 2, 2):
+            recorder.set_context(_make_context(iteration_number=iteration))
+            recorder.begin_capture(
+                method="POST", url="https://api.example.com/v1/chat", headers={}, body=None
+            ).finalize()
+
+        kept = recorder.keep_slow(_make_context(iteration_number=2), 31_000)
+
+        assert len(kept) == 2
+        assert {t["trace_id"] for t in store.get_traces() if t["slow_ms"] == 31_000} == set(kept)
+        assert recorder.keep_slow(_make_context(run_id="other"), 31_000) == []
+
     def test_double_finalize_writes_once(self, recorder, store):
         recorder.set_context(_make_context())
         capture = recorder.begin_capture(

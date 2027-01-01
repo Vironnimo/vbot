@@ -18,6 +18,7 @@ from __future__ import annotations
 import gzip
 import time
 import zlib
+from collections import deque
 from compression import zstd
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -34,6 +35,8 @@ from core.utils.logging import get_logger
 _logger = get_logger("debug")
 
 _TRACE_TYPE_PROVIDER_REQUEST = "provider_request"
+# Captures a finished request can still name; one request rarely has several.
+_RECENT_CAPTURES = 64
 
 
 @dataclass(frozen=True)
@@ -57,9 +60,8 @@ class DebugContext:
 class ProviderDebugRecorder:
     """Holds the active :class:`DebugContext` and the trace store.
 
-    Owns no per-request mutable state: each request gets its own
-    :class:`_TraceCapture` so concurrent or retried requests never share
-    buffers.
+    Each request gets its own :class:`_TraceCapture` so concurrent or retried
+    requests never share buffers; the recorder only remembers their ids.
 
     Args:
         store: Destination for finalized traces.
@@ -68,6 +70,7 @@ class ProviderDebugRecorder:
     def __init__(self, store: DebugTraceStore, *, body_limit: int | None = None) -> None:
         self._store = store
         self._context: DebugContext | None = None
+        self._recent: deque[tuple[DebugContext | None, str]] = deque(maxlen=_RECENT_CAPTURES)
         # Bytes kept of each request and response body; None keeps them whole.
         self._body_limit = body_limit
 
@@ -90,7 +93,7 @@ class ProviderDebugRecorder:
         redacted here; immutable body bytes are retained for decoding on the
         trace thread (prompts are never redacted).
         """
-        return _TraceCapture(
+        capture = _TraceCapture(
             store=self._store,
             context=self._context,
             method=method,
@@ -99,6 +102,15 @@ class ProviderDebugRecorder:
             request_body=body,
             body_limit=self._body_limit,
         )
+        self._recent.append((self._context, capture.trace_id))
+        return capture
+
+    def keep_slow(self, ctx: DebugContext, waited_ms: int) -> list[str]:
+        """Mark the finished captures of ``ctx`` as slow; return their ids."""
+        trace_ids = [trace_id for context, trace_id in self._recent if context == ctx]
+        if trace_ids:
+            self._store.keep_slow_in_background(trace_ids, waited_ms)
+        return trace_ids
 
 
 class _TraceCapture:
@@ -130,7 +142,7 @@ class _TraceCapture:
         self._body_bytes = 0
         self._context = context
         self._start = time.monotonic()
-        self._trace_id = uuid4().hex
+        self.trace_id = uuid4().hex
         self._request = {
             "method": method,
             "url": url,
@@ -202,7 +214,7 @@ class _TraceCapture:
                 request_body_chunks=tuple(self._request_body_chunks),
                 request_body_bytes=self._request_body_bytes,
             )
-            if not self._store.save_trace_in_background(self._trace_id, build_trace):
+            if not self._store.save_trace_in_background(self.trace_id, build_trace):
                 _logger.warning("Debug trace dropped: earlier traces are still being written")
         except Exception:
             _logger.warning("Failed to persist debug trace", exc_info=True)
@@ -242,7 +254,7 @@ class _TraceCapture:
             trace_response = {**response, "body": body_text}
 
         trace: dict[str, Any] = {
-            "trace_id": self._trace_id,
+            "trace_id": self.trace_id,
             "type": _TRACE_TYPE_PROVIDER_REQUEST,
             "timestamp": timestamp,
             "duration_ms": duration_ms,

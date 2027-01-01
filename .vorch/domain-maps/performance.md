@@ -33,6 +33,9 @@ The code-defined or configured name behind part of a metric's time, such as the 
 ### Diagnosis
 What the server saves by itself when its RAM jumps or the Event Loop stalls for long (`performance/diagnosis.md` -> Saved Diagnoses). Files, RPC and code call it `evidence`.
 
+### Slow request
+A Model request whose first output came far later than usual for its Model, kept with its timeline in the History Window (`performance/rpc-and-files.md` -> Slow requests). Its full Provider exchange belongs to Debug (`debug.md`).
+
 ### Stall
 An Event Loop tick overdue by more than the stall threshold, captured with stack samples and timing context (`performance/diagnosis.md` -> Stall capture). Event Loop lag measures the delay of every tick.
 
@@ -44,6 +47,7 @@ Use the module-level functions in `core.performance` from any thread. Measure at
 - `record_span` takes `time.perf_counter()` timestamps. Use `min_span_ms` to leave frequent short waits in the histogram only. A span needs a Track and must start and be reported within one Recording. The process histogram still includes durations spanning Recordings.
 - `record_duration` accepts milliseconds. `merge_histogram` incorporates external bucketed measurements without spans. `set_gauge` records a latest value. Use `count` for occurrences, which also create instant events with a Track during recording. Use `session_track` for Session addresses.
 - `measure(..., source=...)`, `record_span(..., source=...)` and `record_source` also book the time under a Source. Use one when a metric combines callers that an operator would have to tell apart. The name rules for metrics apply.
+- `record_request_wait` reports one Model request's wait for its first output; the sink decides whether it is a Slow request. Chat's `RequestTimeline` (`core/chat/_request_timeline.py`) is its only caller.
 - Use `record_process(pid, role)` at local child launch to associate an embedding, MCP or Shell process with its descendants. Supply only the PID and a fixed role. Attribution is best effort and never controls the process. See `performance/diagnosis.md` for scope and costs.
 - Keep RPC field names stable for both the CLI and the external load-test harness. See `performance/rpc-and-files.md` for payloads, errors and files.
 
@@ -61,7 +65,7 @@ Python loads package initializers even for leaf imports. Keep the CLI's access t
 ## References
 
 - Changing package exports, startup imports, schema registration cost or first-use loading -> `performance/import-cost.md`
-- Changing `performance.*` RPCs, the CLI, Recording or History Window lifecycle, files or trace events -> `performance/rpc-and-files.md`
+- Changing `performance.*` RPCs, the CLI, Recording or History Window lifecycle, Slow requests, files or trace events -> `performance/rpc-and-files.md`
 - Adding, renaming or interpreting a metric, or changing WebUI client measurement -> `performance/metric-catalog.md`
 - Diagnosing RAM growth, stalls, Event Loop lag or garbage collection pauses, or changing samplers, the watchdog, GC observer or Heap Census -> `performance/diagnosis.md`
 - Changing worker pools whose `worker_pool.*` metrics the catalog lists -> `runtime/workers.md`

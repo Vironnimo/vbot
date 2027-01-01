@@ -100,6 +100,8 @@ export default Object.freeze({
   'debug.statusOk': 'HTTP 2xx / WS 101',
   'debug.statusErrors': 'HTTP 4xx / 5xx',
   'debug.statusOther': 'Other / no status',
+  'debug.slowFirstOutput': 'Slow first output',
+  'debug.firstOutputAfter': 'Waited {duration} for the first output',
   'debug.allProviders': 'All Providers',
   'debug.visibleCount': '{count} of {total} traces',
   'debug.newestFirst': 'Newest first',
@@ -120,7 +122,7 @@ export default Object.freeze({
   'debug.captureDisabledHint':
     'Enable debug mode above to record and inspect Provider requests and responses, or run a Model Probe.',
   'debug.statusCountHint':
-    'Stored traces and the trace limit. Beyond {limit} traces, the oldest are removed.',
+    'Stored traces and the trace limit. Beyond {limit} traces, the oldest are removed. Traces with a slow first output are kept in addition: the 20 slowest of each day, for 14 days.',
   'debug.previousMatchShortcut': 'Previous match (Shift+Enter)',
   'debug.nextMatchShortcut': 'Next match (Enter)',
   'debug.modelProbe.summary': 'Raw Model list of one Provider Connection',
@@ -176,7 +178,7 @@ export default Object.freeze({
   'debug.speech.audio': 'Uploaded speech recording',
   'debug.speech.noText': 'No text recognized',
   'debug.traceLimitHelp':
-    'How many traces to keep. When a new trace goes over this limit, the oldest traces are removed. Between 1 and 500; 50 by default.',
+    'How many traces to keep. When a new trace goes over this limit, the oldest traces are removed. Traces with a slow first output are kept in addition: the 20 slowest of each day, for 14 days. Between 1 and 500; 50 by default.',
   'statistics.range.label': 'Time range',
   'statistics.range.short.7d': '7 days',
   'statistics.range.short.30d': '30 days',

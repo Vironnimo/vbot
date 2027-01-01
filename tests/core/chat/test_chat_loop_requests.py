@@ -445,7 +445,7 @@ async def test_completed_response_fallback_normalizes_off_event_loop(
     from core.chat import _output_speed
 
     now = [10.0]
-    monkeypatch.setattr(_output_speed, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    monkeypatch.setattr(_output_speed, "time", SimpleNamespace(perf_counter=lambda: now[0]))
     loop_thread = threading.get_ident()
 
     class RecordingAdapter(StubAdapter):

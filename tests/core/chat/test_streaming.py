@@ -579,7 +579,7 @@ def test_output_timing_uses_complete_request_and_first_semantic_output(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     clock = [100.0]
-    monkeypatch.setattr(output_speed_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(output_speed_module, "time", SimpleNamespace(perf_counter=lambda: clock[0]))
     accumulator = StreamingAccumulator()
     accumulator.request_sent()
     clock[0] += 1.5
@@ -665,7 +665,7 @@ def test_output_timing_follows_the_finalized_answer_boundary(
     answer: tuple[int, int, int] | None,
 ) -> None:
     clock = [0.0]
-    monkeypatch.setattr(output_speed_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(output_speed_module, "time", SimpleNamespace(perf_counter=lambda: clock[0]))
     accumulator = StreamingAccumulator()
     accumulator.request_sent()
     if native:

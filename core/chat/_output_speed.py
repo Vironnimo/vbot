@@ -123,11 +123,12 @@ class OutputTimer:
     """Time the response boundary. Fragment offsets only resolve inline Reasoning's first answer."""
 
     def __init__(self, clock: Callable[[], float] | None = None) -> None:
-        self._clock = clock or time.monotonic
+        self._clock = clock or time.perf_counter
         self._all = _SegmentTrack()
         self._answer = _SegmentTrack()
         self._packet_at: float | None = None
         self._sent: float | None = None
+        self._first_sent: float | None = None
         self._first: float | None = None
         self._last: float | None = None
         self._first_tool: float | None = None
@@ -140,9 +141,25 @@ class OutputTimer:
         self._all.reset()
         self._answer.reset()
         self._sent = self._clock()
+        if self._first_sent is None:
+            self._first_sent = self._sent
         self._first = self._last = self._first_tool = self._finished = None
         self._content_ends = array("Q")
         self._content_times = array("d")
+
+    @property
+    def first_sent_at(self) -> float | None:
+        """When this attempt first began to send, before any transparent resend."""
+        return self._first_sent
+
+    @property
+    def sent_at(self) -> float | None:
+        return self._sent
+
+    @property
+    def first_output_at(self) -> float | None:
+        """When the first output arrived; without streaming, when the response did."""
+        return self._finished if self._first is None else self._first
 
     def packet_received(self) -> None:
         self._packet_at = self._clock()

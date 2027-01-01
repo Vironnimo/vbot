@@ -10,6 +10,7 @@ import sys
 import threading
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import uuid4
 
@@ -322,6 +323,7 @@ class TestSaveTrace:
                 "url": "https://api.example.com/v1/chat",
                 "status_code": 200,
                 "duration_ms": 150,
+                "slow_ms": None,
             }
         ]
         listed = store.get_traces()
@@ -462,6 +464,41 @@ class TestRetentionPruning:
                 next_id,
             }
         assert not oldest.exists()
+
+    def test_the_slowest_requests_of_recent_days_stay_beside_the_limit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(store_module, "SLOW_TRACES_PER_DAY", 1)
+        store = DebugTraceStore(tmp_path, trace_limit=1)
+        now = datetime.now(UTC)
+
+        def save(days_ago: int, *, slow_ms: int | None = None) -> str:
+            trace_id = uuid4().hex
+            captured = now - timedelta(days=days_ago)
+            store.save_trace(trace_id, _make_trace_data(trace_id, captured.isoformat()))
+            if slow_ms is not None:
+                store.keep_slow_in_background([trace_id, uuid4().hex], slow_ms)
+            return trace_id
+
+        save(20, slow_ms=90_000)
+        slowest = save(2, slow_ms=40_000)
+        save(2, slow_ms=30_000)
+        yesterday = save(1, slow_ms=20_000)
+        save(0)
+        newest = save(0)
+
+        # A later store reads the marks from disk.
+        listed = DebugTraceStore(tmp_path, trace_limit=1).get_traces()
+        assert [(trace["trace_id"], trace["slow_ms"]) for trace in listed] == [
+            (newest, None),
+            (yesterday, 20_000),
+            (slowest, 40_000),
+        ]
+        assert {path.stem for path in (store.get_data_dir() / "traces").glob("*.json")} == {
+            newest,
+            yesterday,
+            slowest,
+        }
 
 
 # ---------------------------------------------------------------------------

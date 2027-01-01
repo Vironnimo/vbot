@@ -65,11 +65,12 @@ from core.runs import (
 )
 from core.sessions import SessionAddress
 from core.utils.logging import get_logger
-from core.utils.retry import PayloadObserver, RetryNotice, caller_owns_retries
+from core.utils.retry import RetryNotice, caller_owns_retries
 from core.utils.workers import settle_before_cancelling
 
 if TYPE_CHECKING:
     from core.chat._effort_epoch import EffortState
+    from core.chat._request_timeline import RequestTimeline
     from core.chat._stream_draft import StreamDraft
     from core.runs import Run
     from core.usage import ChatOrigin, UsageRecorder
@@ -214,7 +215,7 @@ class WireRequestRunner:
         connection_id: str = "",
         recovery: RecoveryBudget | None = None,
         message_id: str | None = None,
-        on_payload: PayloadObserver | None = None,
+        timeline: RequestTimeline | None = None,
         on_tool_calls: ToolCallSink | None = None,
         on_tool_preview: ToolPreviewSink | None = None,
         effort: EffortState | None = None,
@@ -425,11 +426,11 @@ class WireRequestRunner:
                 try:
                     # One Chat budget covers establishment and open-stream
                     # recovery. Standalone Adapter consumers keep their retries.
-                    timer = OutputTimer()
+                    timer = OutputTimer() if timeline is None else timeline.attempt()
                     with caller_owns_retries(
                         timer.request_sent,
                         on_packet=timer.packet_received,
-                        on_payload=on_payload,
+                        on_payload=None if timeline is None else timeline.dispatched,
                         on_response_start=release_upload if uploading else None,
                     ):
                         if use_streaming:

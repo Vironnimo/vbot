@@ -229,6 +229,7 @@ describe('DebugView', () => {
       statusOk,
       t('debug.statusErrors'),
       t('debug.statusOther'),
+      t('debug.slowFirstOutput'),
     ]);
     chooseDropdownOption('debug-trace-status-filter', statusOk);
     expect(dropdownTriggerLabel('debug-trace-status-filter')).toBe(statusOk);

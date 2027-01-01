@@ -509,8 +509,8 @@ PERFORMANCE_HELP = {
     "heap": "Count the objects the garbage collector tracks, by type and module",
     "history": "Show stored 10-minute summaries, also from earlier server processes",
     "report": (
-        "Rank slow operations, Event Loop stalls, request storms and RAM growth "
-        "and compare them with an earlier period or build"
+        "Rank slow operations, Event Loop stalls, slow Model requests, request storms and RAM "
+        "growth and compare them with an earlier period or build"
     ),
     "evidence": "List or show the diagnoses the server saves on a RAM jump or a long stall",
 }

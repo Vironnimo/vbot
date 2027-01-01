@@ -18,6 +18,7 @@ from core.performance import (
     count,
     measure,
     record_duration,
+    record_request_wait,
     record_source,
     set_gauge,
 )
@@ -139,6 +140,53 @@ async def test_windows_hold_only_their_own_changes_and_outlive_the_process(
     # A gauge that did not change reports its level from the window start.
     assert second["gauges_max"]["test.level"] == 2
     assert second["stalls"] == [] and second["stalls_dropped"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_window_keeps_the_requests_far_slower_than_usual(tmp_path: Path) -> None:
+    def wait(model: str, seconds: float, *, answered: bool = True) -> None:
+        record_request_wait(
+            model, seconds * 1000, answered=answered, describe=lambda: {"run_id": f"{seconds}"}
+        )
+
+    service = _service(tmp_path)
+    service.start()
+    # Without enough answers of its own, a Model's usual wait counts as 10 seconds.
+    wait("p/new", 29)
+    wait("p/new", 31)
+    for _ in range(20):
+        wait("p/quick", 2)
+        wait("p/slow", 15)
+    wait("p/quick", 9)
+    wait("p/quick", 11, answered=False)
+    wait("p/slow", 40)
+    await service._write_window("interval")  # noqa: SLF001 - end the window now.
+    for seconds in range(50, 75):
+        wait("p/quick", seconds, answered=False)
+    await service.aclose()
+
+    first, second = (await _service(tmp_path).history())["windows"]
+    assert first["slow_requests"] == [
+        {
+            "model": "p/new",
+            "waited_ms": 31_000,
+            "usual_ms": None,
+            "answered": True,
+            "run_id": "31",
+        },
+        {
+            "model": "p/quick",
+            "waited_ms": 11_000,
+            "usual_ms": 2_000,
+            "answered": False,
+            "run_id": "11",
+        },
+    ]
+    assert first["slow_requests_dropped"] == 0
+    # A window keeps its longest; waits without an answer never become usual.
+    assert [row["run_id"] for row in second["slow_requests"]] == [f"{n}" for n in range(55, 75)]
+    assert second["slow_requests_dropped"] == 5
+    assert {row["usual_ms"] for row in second["slow_requests"]} == {2_000}
 
 
 @pytest.mark.asyncio

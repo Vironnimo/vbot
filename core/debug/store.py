@@ -16,9 +16,10 @@ import json
 import re
 import shutil
 import stat
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,9 @@ _TRACE_ID_PATTERN = re.compile(r"^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$")
 # Captures waiting for the trace thread each hold a complete request and
 # response body; beyond this backlog new captures are dropped, not queued.
 MAX_PENDING_CAPTURES = 32
+# Traces of slow requests kept beside the configured limit.
+SLOW_TRACES_PER_DAY = 20
+SLOW_TRACE_RETENTION_DAYS = 14
 
 # Adapters hold separate stores for the same files. One ordered thread keeps
 # publication and cleanup atomic (another capture never mistakes an in-flight
@@ -84,6 +88,23 @@ def _capture_time(entry: dict[str, Any]) -> datetime:
         raise ValueError("Invalid debug capture timestamp") from None
 
 
+def _slowest_by_day(entries: list[dict[str, Any]]) -> set[str]:
+    """Return the trace ids of each recent UTC day's slowest requests."""
+    oldest = datetime.now(UTC) - timedelta(days=SLOW_TRACE_RETENTION_DAYS)
+    slow = [
+        (entry["slow_ms"], _capture_time(entry).astimezone(UTC), entry["trace_id"])
+        for entry in entries
+        if entry.get("slow_ms") is not None
+    ]
+    days: Counter[object] = Counter()
+    kept: set[str] = set()
+    for _waited, captured, trace_id in sorted(slow, reverse=True):
+        if captured > oldest and days[captured.date()] < SLOW_TRACES_PER_DAY:
+            days[captured.date()] += 1
+            kept.add(trace_id)
+    return kept
+
+
 def _temporary_json_stem(path: Path) -> str | None:
     """Return the target stem of an interrupted adjacent atomic JSON write."""
     parts = path.name.split(".")
@@ -123,6 +144,8 @@ class _TraceIndexEntry:
     url: str
     status_code: int | None
     duration_ms: int | None
+    # How long the request waited for its first output, for an unusually slow one.
+    slow_ms: int | None = None
 
     def __post_init__(self) -> None:
         strings = (self.trace_id, self.type, self.provider_id, self.model_id, self.method, self.url)
@@ -131,7 +154,7 @@ class _TraceIndexEntry:
             or _TRACE_ID_PATTERN.fullmatch(self.trace_id) is None
             or any(
                 value is not None and (type(value) is not int or value < 0)
-                for value in (self.status_code, self.duration_ms)
+                for value in (self.status_code, self.duration_ms, self.slow_ms)
             )
         ):
             raise ValueError("Debug trace index has an invalid entry")
@@ -144,8 +167,8 @@ class DebugTraceStore:
     ``<data_dir>/artifacts/debug/traces/<trace_id>.json``. A metadata-only
     ``index.json`` in ``<data_dir>/artifacts/debug/`` enables fast listing without
     reading every trace file.  Oldest traces are pruned automatically
-    after each write so the total count never exceeds the configured
-    limit.
+    after each write so their count never exceeds the configured limit.
+    The slowest requests of each of the last days stay beside that limit.
 
     Args:
         data_dir: Absolute path to the vBot data directory
@@ -221,13 +244,29 @@ class DebugTraceStore:
 
         return _TRACE_THREAD.hand_off(persist, limit=MAX_PENDING_CAPTURES)
 
+    def keep_slow_in_background(self, trace_ids: Sequence[str], waited_ms: int) -> None:
+        """Keep these traces beside the configured limit, without waiting.
+
+        They belong to a request that waited ``waited_ms`` for its first output.
+        The slowest of a day stay; the others count as normal traces again. Runs
+        after every capture handed off before, and logs a failure.
+        """
+
+        def persist() -> None:
+            try:
+                self._keep_slow(frozenset(trace_ids), waited_ms)
+            except Exception:
+                _logger.warning("Failed to keep slow debug traces", exc_info=True)
+
+        _TRACE_THREAD.hand_off(persist, limit=MAX_PENDING_CAPTURES)
+
     def get_traces(self) -> list[dict[str, Any]]:
         """Return trace metadata from the index, newest first (blocking).
 
         Each entry contains only metadata fields: ``trace_id``, ``type``,
         ``timestamp``, ``provider_id``, ``model_id``, ``method``, ``url``,
-        ``status_code``, and ``duration_ms``. The listing includes every
-        capture handed off before the call.
+        ``status_code``, ``duration_ms`` and, for a slow request, ``slow_ms``.
+        The listing includes every capture handed off before the call.
 
         Returns:
             A list of index entries sorted by ``timestamp`` descending.
@@ -312,7 +351,7 @@ class DebugTraceStore:
             catalog.swept = True
         entries = [item for item in catalog.entries if item.get("trace_id") != trace_id]
         entries.append(without_lone_surrogates(asdict(entry)))
-        retained = self._prune_oldest(list(entries))
+        retained = self._retained(entries)
         pruned = {item["trace_id"] for item in entries} - {item["trace_id"] for item in retained}
         try:
             atomic_write_text(trace_path, trace_json, mode=PRIVATE_FILE_MODE)
@@ -341,6 +380,20 @@ class DebugTraceStore:
             # a pruned capture behind. Reconcile those orphans on the next save.
             _LOADED_INDEXES.pop(self._index_path, None)
             raise
+
+    def _keep_slow(self, trace_ids: frozenset[str], waited_ms: int) -> None:
+        entries = self._catalog().entries
+        if not any(entry["trace_id"] in trace_ids for entry in entries):
+            return
+        # Only marks: the next save applies the retention to the new marks.
+        marked = [
+            {**entry, "slow_ms": waited_ms} if entry["trace_id"] in trace_ids else entry
+            for entry in entries
+        ]
+        swept = self._catalog().swept
+        _LOADED_INDEXES.pop(self._index_path, None)
+        self._write_index(marked)
+        _LOADED_INDEXES[self._index_path] = _LoadedIndex(self._index_stamp(), marked, swept)
 
     def _listed_entries(self) -> list[dict[str, Any]]:
         try:
@@ -462,17 +515,21 @@ class DebugTraceStore:
             mode=PRIVATE_FILE_MODE,
         )
 
-    def _prune_oldest(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Remove oldest entries until count is within the configured limit.
+    def _retained(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Return the slowest requests of recent days and the newest other entries.
 
         Files are removed only after the replacement index is published.
         """
         limit = self._trace_limit() if callable(self._trace_limit) else self._trace_limit
-        if limit <= 0 or len(entries) <= limit:
+        if limit <= 0:
             return entries
-
-        entries.sort(key=_capture_time)
-        return entries[-limit:]
+        slow = _slowest_by_day(entries)
+        others = [entry for entry in entries if entry["trace_id"] not in slow]
+        if len(others) > limit:
+            others.sort(key=_capture_time)
+            others = others[-limit:]
+        kept = slow | {entry["trace_id"] for entry in others}
+        return [entry for entry in entries if entry["trace_id"] in kept]
 
     def _remove_index_temporaries(self) -> None:
         for path in self._debug_dir.iterdir():

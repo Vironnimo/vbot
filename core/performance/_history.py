@@ -3,8 +3,8 @@
 At the end of every window (10 minutes by default) and at shutdown, the
 service appends one JSON line to the file of the window's UTC end date: what
 the histograms and counters gained during the window, the gauges' last and
-highest values, the window's stalls and the build that ran. Earlier processes
-thus stay inspectable next to their log files.
+highest values, the window's stalls and slow Model requests, and the build
+that ran. Earlier processes thus stay inspectable next to their log files.
 
 The files are diagnostic artifacts like logs, not durable state: lines are
 only appended, a line torn by a crash is skipped on read, and whole days are
@@ -64,10 +64,12 @@ def window_record(
     gauges_max: Mapping[str, float],
     stalls: Sequence[Mapping[str, Any]],
     stalls_dropped: int,
+    slow_requests: Sequence[Mapping[str, Any]],
+    slow_requests_dropped: int,
     sources: Mapping[str, Mapping[str, Any]] | None = None,
     build: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Return one window line: the changes since ``start`` and the window's stalls."""
+    """Return one window line: the changes since ``start``, stalls and slow requests."""
     metrics: dict[str, dict[str, Any]] = {}
     for name in sorted(histograms):
         current = histograms[name]
@@ -99,6 +101,8 @@ def window_record(
         "gauges_max": dict(gauges_max),
         "stalls": [_compact_stall(stall) for stall in stalls],
         "stalls_dropped": stalls_dropped,
+        "slow_requests": list(slow_requests),
+        "slow_requests_dropped": slow_requests_dropped,
     }
 
 

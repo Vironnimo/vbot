@@ -103,6 +103,10 @@ class AdapterHookDefaults:
     def set_debug_context(self, context: Any) -> None:
         del context
 
+    def keep_slow_debug_traces(self, ctx: Any, waited_ms: int) -> list[str]:
+        del ctx, waited_ms
+        return []
+
     async def stream(
         self, messages: list[Any], *, model_id: str, **kwargs: Any
     ) -> AsyncIterator[dict[str, Any]]:

@@ -3,20 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from datetime import timedelta
 from typing import Any
 
 from cli._pagination import PAGE_CHARACTERS
 from cli._recovery import format_command, target_options
 from cli.formatting import inline_text
 from cli.performance_management import (
+    _SLOW_PHASES,
     _census_section,
+    _duration,
     _gauge_line,
-    _local_datetime,
     _mapping,
     _memory_lines,
+    _number,
     _sequence,
+    _slow_request_row,
     _stall_section,
+    _time,
+    _whole,
 )
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
@@ -84,7 +88,7 @@ def _report_lines(report: Mapping[str, Any], limit: int, instance: ServerInstanc
     builds = [row for row in _sequence(period.get("builds")) if isinstance(row, dict)]
     if builds:
         lines.append("Builds: " + ", ".join(_build(row) for row in builds[:limit]))
-    lines.extend(_overview(period, baseline))
+    lines.extend(_overview(report, period, baseline))
 
     shortened = False
 
@@ -101,6 +105,12 @@ def _report_lines(report: Mapping[str, Any], limit: int, instance: ServerInstanc
     section("Slower than before, by added time", report.get("slower"), _change)
     section("Faster than before, by saved time", report.get("faster"), _change)
     section("Event Loop stalls by cause, by total time", report.get("stalls"), _stall)
+    slow = _mapping(report.get("slow_requests"))
+    section(
+        "Model requests with an unusually slow first output, longest first",
+        slow.get("requests"),
+        _slow_request_row,
+    )
     section("Request storms, by calls", report.get("storms"), _storm)
     section("Operations by total time", report.get("operations"), _operation)
     section("Further operations by longest call", report.get("slowest"), _operation)
@@ -205,24 +215,44 @@ def _evidence_lines(record: Mapping[str, Any]) -> list[str]:
 def _coverage(period: Mapping[str, Any]) -> str:
     processes = period.get("server_processes")
     return (
-        f"{_number(period.get('measured_hours'))} hours measured, {_count(period.get('runs'))} "
-        f"Runs, {_count(processes)} server {'process' if processes == 1 else 'processes'}"
+        f"{_number(period.get('measured_hours'))} hours measured, {_whole(period.get('runs'))} "
+        f"Runs, {_whole(processes)} server {'process' if processes == 1 else 'processes'}"
     )
 
 
-def _overview(period: Mapping[str, Any], baseline: Mapping[str, Any]) -> list[str]:
+def _overview(
+    report: Mapping[str, Any], period: Mapping[str, Any], baseline: Mapping[str, Any]
+) -> list[str]:
     def stalls(values: Mapping[str, Any]) -> str:
         if not values.get("stalls"):
             return "none"
         measured = values.get("measured_hours") or 0
         rate = (values.get("stalls") or 0) / measured if measured else 0
         return (
-            f"{_count(values.get('stalls'))} ({_number(rate)} per hour), "
+            f"{_whole(values.get('stalls'))} ({_number(rate)} per hour), "
             f"longest {_duration(values.get('longest_stall_ms'))}"
         )
 
     before = f"; before {stalls(baseline)}" if baseline else ""
-    return [f"Event Loop stalls: {stalls(period)}{before}"]
+    lines = [f"Event Loop stalls: {stalls(period)}{before}"]
+    slow = period.get("slow_requests")
+    if slow:
+        # None: the earlier windows were written before vBot kept slow requests.
+        earlier = baseline.get("slow_requests")
+        before = "" if earlier is None else f"; before {_whole(earlier)}"
+        lines.append(f"Unusually slow Model requests: {_whole(slow)}{before}{_slow_time(report)}")
+    return lines
+
+
+def _slow_time(report: Mapping[str, Any]) -> str:
+    """Name where the slow requests waited, all together."""
+    phases = _mapping(_mapping(report.get("slow_requests")).get("phases"))
+    shown = ", ".join(
+        f"{label} {_duration(phases[name])}"
+        for name, label in _SLOW_PHASES.items()
+        if phases.get(name)
+    )
+    return f". Their waits together: {shown}" if shown else ""
 
 
 def _build(row: Mapping[str, Any]) -> str:
@@ -237,7 +267,7 @@ def _change(row: Mapping[str, Any]) -> str:
     difference = row.get("difference_ms")
     return (
         f"- {inline_text(row.get('name'))}: mean {_duration(row.get('before_mean_ms'))} -> "
-        f"{_duration(row.get('mean_ms'))}, {_count(row.get('count'))} calls, "
+        f"{_duration(row.get('mean_ms'))}, {_whole(row.get('count'))} calls, "
         f"difference {_duration(difference)}"
     )
 
@@ -252,14 +282,14 @@ def _stall(row: Mapping[str, Any]) -> str:
     elif cause not in ("startup", "garbage_collection"):
         text += ", no vBot code seen"
     return (
-        f"- {text}: {_count(row.get('count'))} stalls, {_duration(row.get('sum_ms'))} total, "
+        f"- {text}: {_whole(row.get('count'))} stalls, {_duration(row.get('sum_ms'))} total, "
         f"longest {_duration(row.get('max_ms'))} at {_time(row.get('longest_at'))}"
     )
 
 
 def _storm(row: Mapping[str, Any]) -> str:
     return (
-        f"- {inline_text(row.get('name'))}: {_count(row.get('count'))} calls, up to "
+        f"- {inline_text(row.get('name'))}: {_whole(row.get('count'))} calls, up to "
         f"{_number(row.get('peak_per_second'))} per second, {_time(row.get('first_at'))} to "
         f"{_time(row.get('last_at'))}"
     )
@@ -271,7 +301,7 @@ def _operation(row: Mapping[str, Any]) -> str:
     about = "about " if row.get("approximate") else ""
     text = (
         f"- {inline_text(row.get('name'))}: {_duration(row.get('sum_ms'))} total, "
-        f"{_count(row.get('count'))} times, mean {_duration(row.get('mean_ms'))}{earlier}, "
+        f"{_whole(row.get('count'))} times, mean {_duration(row.get('mean_ms'))}{earlier}, "
         f"p99 {about}{_duration(row.get('p99_ms'))}, longest {_duration(row.get('max_ms'))}"
     )
     sources = [entry for entry in _sequence(row.get("sources")) if isinstance(entry, dict)]
@@ -288,12 +318,12 @@ def _operation(row: Mapping[str, Any]) -> str:
 def _queue(row: Mapping[str, Any]) -> str:
     text = _operation(row)
     longest = row.get("longest_queue")
-    return f"{text}, up to {_count(longest)} waiting" if longest else text
+    return f"{text}, up to {_whole(longest)} waiting" if longest else text
 
 
 def _source(row: Mapping[str, Any]) -> str:
     return (
-        f"- {inline_text(row.get('source'))}: {_count(row.get('count'))} answers, "
+        f"- {inline_text(row.get('source'))}: {_whole(row.get('count'))} answers, "
         f"mean {_duration(row.get('mean_ms'))}, longest {_duration(row.get('max_ms'))}"
     )
 
@@ -314,14 +344,14 @@ def _memory_peak(peak: Mapping[str, Any]) -> str:
     detail = f"; each group's own peak in that window: {groups}" if groups else ""
     return (
         f"- peak {_megabytes(peak.get('mb'))} for {what}, at {_time(peak.get('at'))} "
-        f"with up to {_count(peak.get('runs'))} Runs{detail}"
+        f"with up to {_whole(peak.get('runs'))} Runs{detail}"
     )
 
 
 def _jump(row: Mapping[str, Any]) -> str:
     return (
         f"- {_megabytes(row.get('from_mb'))} -> {_megabytes(row.get('to_mb'))} by "
-        f"{_time(row.get('at'))} with up to {_count(row.get('runs'))} Runs"
+        f"{_time(row.get('at'))} with up to {_whole(row.get('runs'))} Runs"
     )
 
 
@@ -337,7 +367,7 @@ def _evidence_row(row: Mapping[str, Any]) -> str:
     if row.get("kind") == "memory":
         what = (
             f"server RAM grew from {_megabytes(trigger.get('from_mb'))} to "
-            f"{_megabytes(trigger.get('to_mb'))} within {_count(trigger.get('within_seconds'))} "
+            f"{_megabytes(trigger.get('to_mb'))} within {_whole(trigger.get('within_seconds'))} "
             "seconds"
         )
     else:
@@ -348,39 +378,7 @@ def _evidence_row(row: Mapping[str, Any]) -> str:
     return f"- {inline_text(row.get('evidence_id'))}: {what}, at {_time(row.get('taken_at'))}"
 
 
-def _duration(value: object) -> str:
-    if not isinstance(value, int | float):
-        return "-"
-    if value < 1000:
-        return f"{_number(value)} ms"
-    seconds = value / 1000
-    if seconds < 120:
-        return f"{_number(seconds)} s"
-    return f"{_number(seconds / 60)} min" if seconds < 7200 else f"{_number(seconds / 3600)} h"
-
-
-def _number(value: object) -> str:
-    if not isinstance(value, int | float):
-        return "-"
-    if value >= 100:
-        return str(round(value))
-    return f"{value:.1f}" if value >= 1 or value == 0 else f"{value:.2g}"
-
-
-def _count(value: object) -> str:
-    return str(round(value)) if isinstance(value, int | float) else "-"
-
-
 def _megabytes(value: object) -> str:
     if not isinstance(value, int | float):
         return "-"
     return f"{value / 1024:.1f} GB" if value >= 1024 else f"{value:.0f} MB"
-
-
-def _time(value: object) -> str:
-    moment = _local_datetime(value)
-    if moment is None:
-        return "?"
-    # Rounded to whole seconds, which is how precisely a reader looks things up.
-    moment = (moment + timedelta(milliseconds=500)).replace(microsecond=0)
-    return moment.isoformat(sep=" ")

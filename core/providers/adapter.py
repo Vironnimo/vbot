@@ -352,6 +352,15 @@ class ProviderAdapter(ABC):
         if self._debug_recorder is not None:
             self._debug_recorder.set_context(ctx)
 
+    def keep_slow_debug_traces(self, ctx: DebugContext, waited_ms: int) -> list[str]:
+        """Keep the traces of a request that waited unusually long; return their ids.
+
+        Without Debug Mode there are none.
+        """
+        if self._debug_recorder is None:
+            return []
+        return self._debug_recorder.keep_slow(ctx, waited_ms)
+
     # ------------------------------------------------------------------
     # Wire profile
     # ------------------------------------------------------------------
