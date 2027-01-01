@@ -284,11 +284,12 @@ def test_doctor_report_writes_the_failed_start_attempt_and_keeps_ten_reports(
     reports.mkdir()
     for day in range(10, 20):
         (reports / f"202611{day}T000000Z.md").write_text("old", encoding="utf-8")
+    previous = set(reports.glob("*.md"))
 
     code, out = _doctor(capsys, "report", tmp_path)
 
     lines = out.splitlines()
-    [written] = sorted(reports.glob("2026*.md"))[-1:]
+    [written] = set(reports.glob("*.md")) - previous
     assert code == 0
     assert lines[0] == f"Recovery report written to {written}."
     assert (
@@ -337,6 +338,53 @@ def test_doctor_report_writes_the_failed_start_attempt_and_keeps_ten_reports(
     ]
     assert len(set(issued)) == 12
     assert set(reports.glob("*.md")) == set(issued[-10:])
+
+
+def test_recovery_report_uses_only_the_latest_attempt_across_log_sources(
+    instance: server_management.ServerInstance, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import cli.recovery_report as recovery_report
+
+    data = instance.data_dir
+    logs = data / "logs"
+    logs.mkdir(parents=True)
+    day = logs / "2026-11-28.log"
+    older = logs / "2026-11-27.log"
+    startup = logs / "server-startup.log"
+    install = recovery_report._Installation(data, "test", "release", data)
+    monkeypatch.setattr(recovery_report, "_installation", lambda _: install)
+    monkeypatch.setattr(recovery_report, "_data_store", lambda _: recovery_report._Store("ok", ""))
+    monkeypatch.setattr(
+        recovery_report, "_configuration", lambda _: recovery_report._Configuration("ok", "")
+    )
+    # Rotation removed yesterday's log between listing and reading.
+    monkeypatch.setattr(recovery_report, "_daily_logs", lambda _: [day, older])
+    day.write_text(_FAILED_ATTEMPT_LOG, encoding="utf-8")
+    report = write_recovery_report(instance, trigger="manual")
+    assert "DatabaseCorruptError" in report.last_start
+    assert older.name in report.path.read_text(encoding="utf-8")
+
+    # Process output predating the daily log cannot explain its last failure.
+    startup.write_text("vBot server cannot start: preflight-sentinel\n", encoding="utf-8")
+    os.utime(day, (1000, 1000))
+    os.utime(startup, (900, 900))
+    assert "DatabaseCorruptError" in write_recovery_report(instance, trigger="update").last_start
+    os.utime(startup, (1100, 1100))
+    report = write_recovery_report(instance, trigger="manual")
+    assert (
+        "preflight-sentinel" in report.last_start
+        and "DatabaseCorruptError" not in report.last_start
+    )
+
+    # A missing newest file must not make an older success look current.
+    day.unlink()
+    older.write_text(
+        "2026-11-27 23:00:00 [INFO] vbot.server - Server started (version=1.0)\n",
+        encoding="utf-8",
+    )
+    report = write_recovery_report(instance, trigger="manual")
+    assert "2026-11-27" not in report.last_start and "preflight-sentinel" not in report.last_start
+    assert day.name in report.path.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("blocked", ["data_dir", "report"])
