@@ -67,6 +67,35 @@ describe('autosave coordination', () => {
     expect(secondFlush).toHaveBeenCalledOnce();
   });
 
+  it.each([10, 11])(
+    'checks for pending edits after the last allowed pass with %i edits',
+    async (edits) => {
+      let saved = 0;
+      const participant = createAutosaveParticipant({
+        getSnapshot: () => saved,
+        hasChanges: () => saved < edits,
+        save: () => {
+          saved++;
+          return true;
+        },
+      });
+      expect(await participant.flush()).toBe(edits === 10);
+      expect(saved).toBe(10);
+
+      const coordinator = createAutosaveCoordinator();
+      let pending = edits;
+      coordinator.register({
+        hasPending: () => pending > 0,
+        flush: () => {
+          pending--;
+          return true;
+        },
+      });
+      expect(await coordinator.flushPending()).toBe(edits === 10);
+      expect(pending).toBe(edits - 10);
+    },
+  );
+
   it('waits for an in-flight save and persists edits made during that save', async () => {
     const firstSave = deferred();
     const draft = { value: 'first' };
