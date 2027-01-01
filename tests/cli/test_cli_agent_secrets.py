@@ -539,6 +539,7 @@ def test_add_takes_the_use_spellings_users_type(
         pytest.param(["--until", "2026-11-01"], "2026-11-01T23:59", id="date-without-time"),
         pytest.param(["--until", "20261230"], "2026-12-30T23:59", id="compact-date"),
         pytest.param(["--until", "2026W533"], "2026-12-30T23:59", id="week-date"),
+        pytest.param(["--until", "2027-01-15T12:00+01:90"], "--until", id="offset-overflow"),
         pytest.param(["--for", "2h", "--until", "2026-11-01T18:00"], "not allowed", id="both"),
     ],
 )
@@ -568,7 +569,7 @@ def test_expiry_refuses_missing_wall_time_but_accepts_explicit_offset(
                 return self.replace(tzinfo=berlin)
             return super().astimezone(tz or berlin)
 
-    monkeypatch.setattr("cli._parser_agent_secrets.datetime", BerlinLocalTime)
+    monkeypatch.setattr("core.utils.timestamps.datetime", BerlinLocalTime)
     command = ("agent-secrets", "add", "KEY", "--value-stdin", "--until")
     with pytest.raises(SystemExit) as done:
         run_cli(*command, "2027-03-28T02:30")
@@ -576,10 +577,10 @@ def test_expiry_refuses_missing_wall_time_but_accepts_explicit_offset(
 
     _stdin(monkeypatch, _VALUE.encode())
     rpc.reply("agent_secrets.list", _overview()).reply("agent_secrets.create", {"secret": _token()})
-    code, *_ = run_cli(*command, "20270328T02:30+01:00")
+    code, *_ = run_cli(*command, "20270328T02:30+01:59")
     assert code == 0
     assert datetime.fromisoformat(rpc.params("agent_secrets.create")["expires_at"]) == (
-        datetime.fromisoformat("2027-03-28T01:30Z")
+        datetime.fromisoformat("2027-03-28T00:31Z")
     )
 
 
