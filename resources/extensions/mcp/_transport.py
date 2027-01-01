@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import functools
+import inspect
 import json
 import os
 import subprocess
@@ -25,6 +26,8 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import MCP_SESSION_ID, streamable_http_client
 from mcp.os.win32.utilities import get_windows_executable_command
 from mcp.shared.message import SessionMessage
+
+from core.performance import record_process
 
 from ._calls import _CURRENT_CALL
 from ._events import MissingCredentialError
@@ -220,6 +223,25 @@ class _ObservedWriteStream:
         return cast(bool | None, await self._inner.__aexit__(exc_type, exc_val, exc_tb))
 
 
+def _record_stdio_process(transport: AbstractAsyncContextManager[Any]) -> None:
+    """The SDK yields only streams. At that yield its generator owns the process.
+
+    If the SDK stops exposing it here the server still counts under other
+    children. Never change the child environment or infer a role from argv.
+    """
+    try:
+        generator = getattr(transport, "gen", None)
+        if inspect.isasyncgen(generator):
+            process = inspect.getasyncgenlocals(generator).get("process")
+            pid = getattr(process, "pid", None)
+            if isinstance(pid, int):
+                record_process(pid, "mcp")
+    except Exception:
+        # Frame access can be restricted. Observation must not break the
+        # transport after the SDK has entered its process-owning context.
+        return
+
+
 class _ObservedTransport:
     """A transport whose streams report a connection's end and its delivered requests."""
 
@@ -236,6 +258,8 @@ class _ObservedTransport:
 
     async def __aenter__(self) -> tuple[_ObservedReadStream, _ObservedWriteStream]:
         read_stream, write_stream = await self._inner.__aenter__()
+        if self._runner.active_transport == "stdio":
+            _record_stdio_process(self._inner)
         return (
             _ObservedReadStream(
                 read_stream, lambda: self._runner._lose("the MCP server closed the connection")

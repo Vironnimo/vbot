@@ -23,6 +23,7 @@ from core.utils.logging import get_logger
 from core.utils.process_flags import (
     _JOB_OBJECT_LIMIT_BREAKAWAY_OK,
     _JOB_OBJECT_LIMIT_SILENT_BREAKAWAY_OK,
+    windows_job_members,
 )
 from core.utils.process_flags import (
     subprocess_creation_flags as subprocess_creation_flags,
@@ -142,6 +143,13 @@ def activate_process_containment(*, platform_name: str = os.name) -> None:
         _activate_windows_process_job()
         return
     _activate_posix_lifetime_pipe()
+
+
+def server_job_members() -> frozenset[int] | None:
+    """Only the Windows Job created by this server, never an enclosing Job."""
+    if _WINDOWS_SERVER_JOB_HANDLE is None:
+        return None
+    return windows_job_members(_WINDOWS_SERVER_JOB_HANDLE)
 
 
 def guarded_process_launch(
@@ -420,6 +428,13 @@ class _ExitSignallingProcess(asyncio.subprocess.Process):
     ) -> None:
         super().__init__(transport, protocol, loop)
         self.exited = protocol.exited
+
+
+def record_shell_process(pid: int) -> None:
+    """Shared launch observer for commands, Terminals and the shell checker."""
+    from core.performance import record_process
+
+    record_process(pid, "shell")
 
 
 async def create_subprocess_exec(

@@ -2,6 +2,20 @@
 
 How the stall watchdog and the Heap Census capture their data and what that costs, and how to read stalls, Event Loop lag and process-level causes of a slow loop.
 
+## Process memory
+
+`PerformanceService` reads the local server tree on its worker pool about every 10 s, also on observed Run activity transitions and every gauge tick (about 1 s) during a Recording. `performance.memory` forces a fresh sample. `process.rss_mb` remains the server process's resident size including shared pages. Compare private resident memory (USS) by group instead of adding RSS across processes.
+
+- Windows x64 reads private working sets, parent PIDs and birth times in one `SystemProcessInformation` snapshot. A server-owned Job also identifies surviving members whose parent has exited. A change in Job membership during the read can leave a sample incomplete. Linux and fallback use psutil USS. These values measure resident pages. Paging, allocator reuse and short-lived processes affect the result.
+- Launchers register PID and creation time. Descendants inherit a role. For MCP stdio the bundled transport reads the suspended SDK generator's process at connection entry because the SDK yields only streams. An unavailable association counts under `other`. No names, command lines or environment content are collected for attribution. An independently launched Desktop and remote execution hosts are outside the server tree.
+- Separate an initial warm-up from a rising idle baseline. Compare repeated equivalent workloads on one server. Longer Session histories and caches can contribute even when every Run has settled. The load suite measures these phases and can trace exact Python allocation sites in an isolated profile (`scripts/README-perf.md`).
+
+## Allocation captures
+
+Start a short capture around the workload of interest, then stop or collect the automatic result. A sampler checks server RSS about every 20 to 30 ms. It associates positive changes with Python locations active in the same interval, using thread CPU and frame positions. `locations` ranks up to 20 by simultaneous RSS growth. The same interval can appear at several locations. Do not sum their byte values or interpret them as bytes allocated by that line. Short operations can be missed. `truncated` signals lost evidence.
+
+Two Heap Censuses compare tracked object counts by type (`growth`) and shallow size changes for supported exact built-in containers (`containers`). This excludes untracked objects, referenced contents and native buffers. The sampler and census themselves add temporary storage and CPU work. Child growth appears in the separate process readings. Never enable tracemalloc or sample `sys.getallocatedblocks()` in the serving process. On CPython 3.14 both have caused crashes during concurrent subinterpreter use and shutdown.
+
 ## Stall capture
 
 - A Stall is an Event Loop tick overdue by more than the stall threshold (250 ms, `stall_threshold_s`). The watchdog thread wakes every 50 ms and, during a stall, samples the loop thread's Python stack and aggregates identical stacks; frames are `path:line qualname` only.

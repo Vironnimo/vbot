@@ -44,12 +44,13 @@ import threading
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from functools import lru_cache
 from pathlib import PureWindowsPath
 from typing import Any, Protocol, cast
 
 import psutil  # type: ignore[import-untyped]
 
+from core.performance import process_descendant_recorder
+from core.utils.process_flags import windows_job_pid_list_type
 from core.utils.processes import find_process_guardian, stop_process_guardian
 
 # CPU time a whole tree may use within a quiet or idle window and still count
@@ -374,18 +375,6 @@ class _Kernel:
         return cast(OSError, windows_ctypes.WinError(windows_ctypes.get_last_error()))
 
 
-@lru_cache(maxsize=16)
-def _job_pid_list_type(capacity: int) -> type[ctypes.Structure]:
-    class ProcessIdList(ctypes.Structure):
-        _fields_ = [
-            ("NumberOfAssignedProcesses", ctypes.c_uint32),
-            ("NumberOfProcessIdsInList", ctypes.c_uint32),
-            ("ProcessIdList", ctypes.c_size_t * capacity),
-        ]
-
-    return ProcessIdList
-
-
 class _BasicAccounting(ctypes.Structure):
     _fields_ = [
         ("TotalUserTime", ctypes.c_longlong),
@@ -511,6 +500,7 @@ class _WindowsJobTree:
         self._kernel = kernel = _Kernel.get()
         self._k = k = kernel.kernel32
         self._root_pid = root_pid
+        self._record_descendant = process_descendant_recorder(root_pid)
         self._lock = threading.Lock()
         # Per child: its handle, image name, invocation and whether it is a job host.
         self._children: dict[int, tuple[Any, str, str, bool]] = {}
@@ -555,6 +545,9 @@ class _WindowsJobTree:
     def notify(self, message: int, pid: int) -> None:
         if message == _MSG_NEW_PROCESS:
             self._remember_child(pid)
+            # Grandchildren can lose their parent before the next sample.
+            if self._record_descendant is not None and pid != self._root_pid:
+                self._record_descendant(pid)
         elif message in (_MSG_EXIT_PROCESS, _MSG_ABNORMAL_EXIT_PROCESS):
             self._record_exit(pid)
         elif message == _MSG_ACTIVE_PROCESS_ZERO:
@@ -648,7 +641,7 @@ class _WindowsJobTree:
     def _running_pids(self) -> tuple[int, ...]:
         capacity = _MAX_LISTED_PROCESSES
         while True:
-            listing = _job_pid_list_type(capacity)()
+            listing = windows_job_pid_list_type(capacity)()
             if self._k.QueryInformationJobObject(
                 self._job,
                 _JOB_BASIC_PROCESS_ID_LIST,

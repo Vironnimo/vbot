@@ -24,7 +24,12 @@ from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
-from core.utils.processes import GuardedChildExit, guarded_process_launch, kill_process_tree
+from core.utils.processes import (
+    GuardedChildExit,
+    guarded_process_launch,
+    kill_process_tree,
+    record_shell_process,
+)
 
 _WINDOWS_INTERACTIVE_SHELLS = ("pwsh.exe", "powershell.exe")
 TERMINAL_READ_TIMEOUT_SECONDS = 0.2
@@ -633,6 +638,7 @@ def _spawn_posix_terminal(
         os.close(slave_fd)
         if child_exit is not None:
             child_exit.spawned()
+    record_shell_process(process.pid)
     return _PosixTerminalAdapter(process, master_fd, child_exit)
 
 
@@ -670,6 +676,7 @@ def spawn_terminal_adapter(
         with _winpty_errors():
             pty = _spawn_windows_process(executable, arguments, cwd, env, rows, columns)
             try:
+                record_shell_process(pty.pid)
                 return _WindowsTerminalAdapter(pty)
             except BaseException:
                 if pty.isalive():

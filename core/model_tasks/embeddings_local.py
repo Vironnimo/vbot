@@ -39,6 +39,7 @@ from core.model_tasks.constants import TASK_TEXT_EMBEDDING
 from core.model_tasks.local_setup import LocalSetup
 from core.model_tasks.local_targets import LocalTaskTargetDescriptor, LocalTaskTargetRegistry
 from core.model_tasks.options import TaskModelOptionField
+from core.performance import record_process
 from core.utils.errors import VBotError
 from core.utils.file_status import is_file_strict
 from core.utils.logging import get_logger
@@ -326,6 +327,7 @@ class _WorkerProcess(JsonLineWorker):
 
     def __init__(self, python: Path) -> None:
         super().__init__(python, _WORKER, ["--serve"], environment={"HF_HUB_OFFLINE": "1"})
+        record_process(self._process.pid, "embedding")
 
     def load(self, spec: Mapping[str, Any], threads: int) -> None:
         self._exchange({"op": "load", "model": dict(spec), "threads": threads}, "loaded")
