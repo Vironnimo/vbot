@@ -24,6 +24,7 @@ from core.tools.command_manager import (
     COMMAND_HEAD_CHARS,
     COMMAND_TAIL_CHARS,
     COMMAND_TEMPORARY_CATEGORY,
+    CommandReport,
 )
 from tests.core.tools.command_manager_helpers import (
     OWNER,
@@ -566,7 +567,7 @@ async def test_transcript_keeps_the_first_and_the_last_characters_of_any_output(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("background", [False, True])
-async def test_foreground_output_is_published_and_released_when_the_call_ends(
+async def test_progress_and_delivery_release_their_callbacks_when_done(
     harness: Harness,
     background: bool,
 ) -> None:
@@ -575,9 +576,13 @@ async def test_foreground_output_is_published_and_released_when_the_call_ends(
     async def on_output(text: str) -> None:
         published.append(text)
 
+    def formatter(report: CommandReport) -> str:
+        return report.command_id
+
     callback = weakref.ref(on_output)
-    command_id, process = await harness.launch(on_output=on_output)
-    del on_output
+    delivery = weakref.ref(formatter)
+    command_id, process = await harness.launch(on_output=on_output, formatter=formatter)
+    del on_output, formatter
     process.write("a\n")
     await turns()
     process.write("b\n")
@@ -587,7 +592,7 @@ async def test_foreground_output_is_published_and_released_when_the_call_ends(
     assert published == ["a", "a\nb"]
 
     if background:
-        harness.manager.to_background(command_id, deliver=False)
+        harness.manager.to_background(command_id, deliver=True)
         process.write("c\n")
         await harness.advance(1.0)
         assert harness.manager.latest_output(command_id, 2) == "b\nc"
@@ -598,3 +603,9 @@ async def test_foreground_output_is_published_and_released_when_the_call_ends(
     assert published == ["a", "a\nb"]
     # The report remains available, but the callback can own a whole Run.
     assert callback() is None
+    if background:
+        process.exit(0)
+        await harness.finish(command_id)
+        assert harness.sink.bodies == [command_id]
+    # The delivery formatter can own the Run's Permission Boundary.
+    assert delivery() is None
