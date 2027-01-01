@@ -209,6 +209,16 @@ def _add_prompt_parsers(subparsers: argparse._SubParsersAction[argparse.Argument
         help="Agent whose system prompt to render, as agent or agent@project",
     )
     _add_prompt_scope_argument(preview_parser, preview=True)
+    preview_parser.add_argument(
+        "--include-tools",
+        action="store_true",
+        help="Show callable Tool definitions and token estimates",
+    )
+    preview_parser.add_argument(
+        "--include-blocks",
+        action="store_true",
+        help="Show block owners, text and inclusion in the prompt",
+    )
 
 
 def _add_prompt_scope_argument(parser: argparse.ArgumentParser, *, preview: bool = False) -> None:

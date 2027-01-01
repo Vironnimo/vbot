@@ -98,6 +98,32 @@ def test_log_read_filters_the_level_before_keeping_the_last_entries(
     )
 
 
+def test_log_read_retains_verified_matches_and_resumes_after_a_failed_page(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    hit = {"offset": 120, "level": "error", "message": "sentinel"}
+    page = {"entries": [hit], "cursor": "first", "next_before": 80}
+    rpc.reply("log.read", page).fail("log.read", "internal_error", "offline")
+    rpc.reply("log.read", page).fail("log.read", "internal_error", "offline")
+    rpc.reply("log.read", page).fail("log.read", "invalid_request", "source changed")
+    args = ("log", "read", "test.log")
+    code, out, _ = run_cli(*args, "--all")
+    assert code == 1 and "offline" in out and "sentinel" in out
+    assert "--limit 0 --before 80 --cursor first" in out
+    code, out, _ = run_cli(*args, "--level", "error", "--limit", "3", "--json")
+    report = json.loads(out)
+    assert code == 1 and report["error"]["code"] == "internal_error"
+    result = report["result"]
+    assert result["incomplete"] and result["entries"] == [hit]
+    assert (result["next_before"], result["cursor"]) == (80, "first")
+    assert "--level error --json --limit 2 --before 80 --cursor first" in result["next_command"]
+    # The same read across a rotation cannot safely combine the two files.
+    code, out, _ = run_cli(*args, "--all", "--json")
+    report = json.loads(out)
+    assert code == 1 and report["error"]["code"] == "invalid_request"
+    assert "result" not in report
+
+
 def test_log_read_resumes_at_the_oldest_shown_byte_offset_and_can_read_all(
     rpc: FakeRpc, run_cli: RunCli
 ) -> None:

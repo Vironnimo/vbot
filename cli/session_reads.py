@@ -9,7 +9,7 @@ from typing import Any
 
 from cli._pagination import encode_cursor
 from cli._recovery import format_command, target_options
-from cli.formatting import inline_text
+from cli.formatting import bool_text, inline_text
 from cli.rpc_client import rpc_call as _rpc_call
 from cli.server_management import CommandResult, ServerInstance
 from cli.session_management import SESSION_CURSOR_ERROR, SESSION_TEXT_BUDGET, _session_list_failure
@@ -421,6 +421,10 @@ def _show_text(instance: ServerInstance, data: JsonObject, params: JsonObject) -
             heading += f" command={_text(item['command_id'])}"
         if item.get("exit_code") is not None:
             heading += f" exit={_text(item['exit_code'])}"
+        if item.get("error_retryable") is not None:
+            heading += f" retryable={bool_text(item['error_retryable'])}"
+        if item.get("error_attempts") is not None:
+            heading += f" attempts={_text(item['error_attempts'])}"
         lines.append(heading)
         if item.get("error"):
             lines.append("    Error: " + _text(item["error"]))

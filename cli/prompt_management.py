@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
+from cli._output import json_requested
 from cli._pagination import list_result
 from cli.formatting import bool_text as _bool_text
 from cli.formatting import string_or_default as _string_or_default
@@ -202,16 +203,33 @@ def prompt_reset_layout(instance: ServerInstance, scope: str = "default") -> Com
 
 
 def prompt_preview(
-    instance: ServerInstance, agent_id: str, scope: str | None = None
+    instance: ServerInstance,
+    agent_id: str,
+    scope: str | None = None,
+    include_tools: bool = False,
+    include_blocks: bool = False,
 ) -> CommandResult:
     """Render one agent's complete system prompt via `prompt.preview` RPC."""
 
     try:
         params: dict[str, Any] = {"agent_id": agent_id}
         if scope is not None:
-            params["scope"] = _prompt_scope(scope)
+            selected = _prompt_scope(scope)
+            if selected["type"] == "agent" and selected["agent_id"] != agent_id:
+                raise ValueError(
+                    "The Agent must match --scope agent:<id>. "
+                    "Omit --scope for the selected Agent's effective prompt."
+                )
+            params["scope"] = selected
     except ValueError as exc:
         return CommandResult(ok=False, message=str(exc), instance=instance, refused=True)
+    details = []
+    if include_tools:
+        details.append("tools")
+    if include_blocks:
+        details.append("blocks")
+    for name in details:
+        params[f"include_{name}"] = True
     payload = _rpc_call(instance, "prompt.preview", params)
     if not payload.ok:
         return payload.to_command_result()
@@ -226,12 +244,14 @@ def prompt_preview(
             f" tool_tokens={_value_text(payload.data.get('tool_tokens'))}"
             f" tool_count={_value_text(payload.data.get('tool_count'))}"
         )
-    return CommandResult(
-        ok=True,
-        message=(f"tokens: {tokens}{tool_text} estimated={estimated}\n---\n{text}"),
-        data=payload.data,
-        instance=instance,
-    )
+    sections = [f"tokens: {tokens}{tool_text} estimated={estimated}\n---\n{text}"]
+    for name in details:
+        rows = payload.data.get(name)
+        if not isinstance(rows, list):
+            return CommandResult(False, f"RPC result missing prompt {name} list", instance)
+        if not json_requested():
+            sections.append(f"--- {name} ---\n" + json.dumps(rows, indent=2))
+    return CommandResult(True, "\n".join(sections), instance, data=payload.data)
 
 
 def _format_prompt_rows(blocks: Sequence[object]) -> str:

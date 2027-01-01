@@ -199,6 +199,16 @@ def dispatch_session_permissions(
             "individual rules" if data.get("session_rules") is not None else "inherited"
         )
         lines.append("Session profile: " + inline_text(choice))
+    if command == "permissions-show":
+        default = _approval_setting(data.get("refuse_approvals_default"))
+        choice = data.get("session_refuse_approvals")
+        if isinstance(choice, bool):
+            setting = f"{_approval_setting(choice)} (explicit)"
+        elif choice is None and "session_refuse_approvals" in data:
+            setting = f"{default} (inherited)"
+        else:
+            setting = "unknown"
+        lines.append(f"Session approval setting: {setting}, default: {default}")
     if revision := data.get("ceiling_revision"):
         lines.append("ceiling_revision: " + inline_text(revision))
     if data.get("ceiling_cleared"):
@@ -218,6 +228,12 @@ def dispatch_session_permissions(
     if not data["session_grants"] and not data.get("session_read_folders"):
         lines.append("No saved Session grants.")
     return CommandResult(True, "\n".join(lines), instance, data=data)
+
+
+def _approval_setting(refuse: object) -> str:
+    if not isinstance(refuse, bool):
+        return "unknown"
+    return "refuse without asking" if refuse else "ask"
 
 
 def dispatch_approval_command(args: argparse.Namespace, instance: ServerInstance) -> CommandResult:

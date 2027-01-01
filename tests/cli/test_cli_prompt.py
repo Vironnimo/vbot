@@ -80,14 +80,22 @@ def test_prompt_show_prints_only_the_requested_block_in_the_exact_scope(
     assert json.loads(out) == {"scope": "agent:assistant", **expected}
 
 
-@pytest.mark.parametrize("scope", ["agent:", "global"])
+@pytest.mark.parametrize(
+    "command,target,scope",
+    [
+        ("show", "test", "agent:"),
+        ("show", "test", "global"),
+        ("preview", "other", "agent:coder"),
+        ("preview", "coder@project", "agent:coder"),
+    ],
+)
 def test_invalid_prompt_scope_is_refused_without_suggesting_it_again(
-    rpc: FakeRpc, run_cli: RunCli, scope: str
+    rpc: FakeRpc, run_cli: RunCli, command: str, target: str, scope: str
 ) -> None:
-    code, out, err = run_cli("prompt", "show", "test", "--scope", scope, "--json")
+    code, out, err = run_cli("prompt", command, target, "--scope", scope, "--json")
     assert code == 2 and rpc.calls == []
     assert json.loads(out)["error"]["code"] == "refused"
-    assert "vbot prompt show --help" in err
+    assert f"vbot prompt {command} --help" in err
     assert "--scope" not in err
 
 
@@ -153,6 +161,26 @@ def test_prompt_preview_prints_the_token_estimate_and_the_rendered_text(
             "prompt.preview",
             {"agent_id": "coder", "scope": scope},
         )
+
+
+def test_prompt_preview_preserves_requested_tool_schemas_and_block_origins(
+    rpc: FakeRpc, run_cli: RunCli
+) -> None:
+    tools = [{"definition": {"name": "find", "parameters": {"enum": ["needle"]}}, "tokens": 7}]
+    blocks = [{"id": "ext:test", "owner": "example", "text": "System", "included": True}]
+    result = {"text": "System", "tools": tools, "blocks": blocks}
+    rpc.reply("prompt.preview", result)
+    args = ("prompt", "preview", "coder", "--include-tools", "--include-blocks")
+
+    code, out, _ = run_cli(*args)
+    assert code == 0 and "needle" in out and "ext:test" in out and "example" in out
+    assert rpc.params("prompt.preview") == {
+        "agent_id": "coder",
+        "include_tools": True,
+        "include_blocks": True,
+    }
+    code, out, _ = run_cli(*args, "--json")
+    assert code == 0 and json.loads(out)["result"] == result
 
 
 def test_prompt_agent_scope_mutations_send_the_scope_object(rpc: FakeRpc, run_cli: RunCli) -> None:

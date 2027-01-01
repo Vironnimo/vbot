@@ -179,6 +179,8 @@ def test_session_show_keeps_summary_details_and_continuation(
                     "status": "failed",
                     "action": "Run tests",
                     "error": "failure",
+                    "error_retryable": False,
+                    "error_attempts": 0,
                     "text": "",
                 },
                 {
@@ -229,11 +231,14 @@ def test_session_show_keeps_summary_details_and_continuation(
         report = json.loads(out)
         assert report["next_cursor"] == (None if all_pages else encode_cursor(cursor))
         assert report["subagents"][0]["id"] == "child"
+        failure = report["entries"][-2]
+        assert failure["error_retryable"] is False and failure["error_attempts"] == 0
         if all_pages:
             assert report["entry_format"] == "preview"
             assert [row["seq"] for row in report["entries"]] == [0, 1, 2, 3]
     else:
         assert "child" in out and "[failed]" in out and "subagents=1" in out
+        assert "retryable=no attempts=0" in out
         assert "recorded-result=running command=cmd-still-running" in out
         assert "\nNext: injected" not in out
         if all_pages:

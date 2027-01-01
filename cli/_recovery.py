@@ -396,19 +396,14 @@ def _inspection(args: argparse.Namespace) -> list[str] | None:
         agent = getattr(args, "agent", None)
         if not agent:
             return ["agent", "list"]
-        if area == "memory" and args.command in {"history", "show", "diff", "revert"}:
-            return [
-                "memory",
-                "history",
-                agent,
-                *(["--project"] if getattr(args, "project", False) else []),
-            ]
-        command = [area, "list", agent]
+        history = area == "memory" and args.command in {"history", "show", "diff", "revert"}
+        command = [area, "history" if history else "list", agent]
         if area == "memory":
             project = getattr(args, "project", False)
             scopes = {"project"} if project else {"agent", "user"}
-            if args.scope in scopes:
-                command.extend(("--scope", args.scope))
+            scope = getattr(args, "scope", None)
+            if scope in scopes:
+                command.extend(("--scope", scope))
             if project:
                 command.append("--project")
         return command

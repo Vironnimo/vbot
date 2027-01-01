@@ -320,6 +320,8 @@ def test_cron_list_prints_one_row_per_job(rpc: FakeRpc, run_cli: RunCli) -> None
                     "delivery": {"kind": "app"},
                     "notification_policy": "errors",
                     "watch": {"url": "https://example.com/news"},
+                    "last_check_error": "Watch\ntimeout",
+                    "last_error": "Earlier Run failed",
                 },
                 {
                     "id": "job-2",
@@ -373,8 +375,8 @@ def test_cron_list_prints_one_row_per_job(rpc: FakeRpc, run_cli: RunCli) -> None
         "- name=Morning news id=job-1 agent=assistant status=active "
         "schedule=cron[0 9 * * *] remaining_runs=unlimited "
         "next_fire_at=2026-06-12T07:00:00+00:00 session=new notification_policy=errors "
-        "delivery=app watch=url[https://example.com/news] last_outcome=- "
-        "last_error=- prompt=Check the news",
+        r"delivery=app watch=url[https://example.com/news] last_check_error=Watch\ntimeout "
+        "last_outcome=- last_error=Earlier Run failed prompt=Check the news",
         "- name=One-time audit id=job-2 agent=coder status=paused "
         "schedule=once[2026-07-01T09:00:00+00:00] remaining_runs=1 "
         "next_fire_at=- session_id=new delivery=chat[telegram -100123 7] watch=- "
