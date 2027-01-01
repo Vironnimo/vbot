@@ -238,7 +238,11 @@
     if (event.key === 'Enter') {
       // The typed date is already the value; show it in the field's format.
       draft = null;
-      closePicker();
+      if (open) {
+        event.preventDefault();
+        closePicker();
+        return;
+      }
     }
     callerKeydown?.(event);
   }
