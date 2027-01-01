@@ -6,6 +6,7 @@ Coverage:
 - starting while recording and stopping while idle return their stable error codes,
 - ``performance.heap`` returns the documented census fields,
 - ``performance.history`` accepts a time range, limit and names,
+- ``performance.report`` and ``performance.evidence`` read an empty store and reject unknown values,
 - ``performance.client_report`` merges known ``webui.*`` names, skips unknown
   ones, rejects malformed reports whole and limits the report rate,
 - request parameters are validated before the service is touched.
@@ -30,7 +31,7 @@ from core.performance import (
     measure,
 )
 from core.performance._metrics import bucket_index
-from core.performance.performance import reset_for_tests
+from core.performance.performance import _SINK, reset_for_tests
 from server.rpc import performance_methods
 from server.rpc.errors import (
     RPC_ERROR_INVALID_REQUEST,
@@ -244,6 +245,18 @@ async def test_heap_census_returns_the_documented_fields(service: PerformanceSer
 
 
 @pytest.mark.asyncio
+async def test_report_and_evidence_answer_before_anything_is_stored(
+    service: PerformanceService,
+) -> None:
+    report = await _result(service, "performance.report", hours=2)
+
+    assert (report["hours"], report["compare"], report["complete"]) == (2, None, True)
+    assert report["baseline"] is None and report["period"]["measured_hours"] == 0
+    assert report["evidence"] == report["stalls"] == report["operations"] == []
+    assert await _result(service, "performance.evidence") == {"evidence": []}
+
+
+@pytest.mark.asyncio
 async def test_history_reads_stored_windows_in_a_time_range(service: PerformanceService) -> None:
     history = await _result(
         service,
@@ -287,7 +300,7 @@ async def test_client_reports_merge_known_webui_names_into_the_sink_and_recordin
             "webui.invalidation_rpcs.extensions.no.such_method": 1,
         },
     )
-    await _result(
+    second = await _result(
         service,
         "performance.client_report",
         histograms={
@@ -299,6 +312,12 @@ async def test_client_reports_merge_known_webui_names_into_the_sink_and_recordin
             },
         },
         counters={"webui.invalidations.extensions": 1},
+        sources={
+            "webui.long_animation_frame": {
+                "layout": {"count": 10, "sum_ms": 400.5, "max_ms": 45},
+                "someones_function": {"count": 1, "sum_ms": 1, "max_ms": 1},
+            }
+        },
     )
     snapshot = await _result(service, "performance.snapshot")
     stopped = await _result(service, "performance.recording_stop")
@@ -310,6 +329,13 @@ async def test_client_reports_merge_known_webui_names_into_the_sink_and_recordin
             "webui.invalidations.unknown_kind",
             "webui.other",
         ],
+    }
+    assert second == {
+        "accepted": 4,
+        "skipped": ["webui.long_animation_frame.someones_function"],
+    }
+    assert _SINK.sources.current()["webui.long_animation_frame"] == {
+        "layout": {"count": 10, "sum_ms": 400.5, "max_ms": 45.0}
     }
     rpc = snapshot["metrics"]["webui.rpc"]
     assert (rpc["count"], rpc["sum_ms"], rpc["min_ms"], rpc["max_ms"]) == (3, 60.0, 5.0, 40.0)
@@ -391,6 +417,9 @@ async def test_recording_start_while_active_and_stop_while_idle_are_rejected(
         ("performance.history", {"since": "2026-09-28T10:00:00+01:72"}),
         ("performance.history", {"since": "0001-01-01T00:00:00+03:00"}),
         ("performance.history", {"until": "yesterday"}),
+        ("performance.report", {"hours": 337}),
+        ("performance.report", {"compare": "0.0.0"}),
+        ("performance.evidence", {"evidence_id": "../history"}),
         (
             "performance.history",
             {"since": "2026-09-28T10:00:00Z", "until": "2026-09-28T11:00:00+02:00"},
@@ -458,6 +487,11 @@ async def test_recording_start_while_active_and_stop_while_idle_are_rejected(
             {"histograms": {"webui.rpc": {**_client_histogram(1, 5, 100), "sum_ms": 150}}},
         ),
         ("performance.client_report", {"histograms": {"webui.rpc": {"count": 1}}}),
+        ("performance.client_report", {"sources": {"webui.session_open": 1}}),
+        (
+            "performance.client_report",
+            {"sources": {"webui.session_open": {"kept": {"count": 1, "sum_ms": -1, "max_ms": 1}}}},
+        ),
     ],
 )
 async def test_invalid_requests_are_rejected(

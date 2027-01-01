@@ -687,3 +687,149 @@ def test_history_reports_an_empty_period_or_an_unreadable_time(
     calls = len(rpc.calls)
     code, _, _ = run_cli("performance", "history", "--hours", "999999999999")
     assert code == 2 and len(rpc.calls) == calls
+
+
+OPERATION = {
+    "name": "sqlite.sessions.read",
+    "count": 7_908_601,
+    "sum_ms": 14_356_539.9,
+    "mean_ms": 1.815,
+    "p99_ms": 46.1,
+    "max_ms": 16_028.1,
+    "approximate": False,
+    "sourced_ms": 9_000.0,
+    "sources": [
+        {"source": "core.sessions.load", "count": 9, "sum_ms": 9_000.0, "max_ms": 1.0},
+    ],
+    "before": {"count": 1, "mean_ms": 1.011, "p99_ms": 17.0},
+}
+REPORT: dict[str, Any] = {
+    "hours": 48,
+    "compare": None,
+    "complete": True,
+    "period": {
+        "started_at": "2026-09-28T10:00:00+00:00",
+        "ended_at": "2026-09-30T10:00:00+00:00",
+        "measured_hours": 20.0,
+        "server_processes": 1,
+        "builds": [{"version": "1.1.0", "revision": "b" * 40, "hours": 20.0}],
+        "runs": 12,
+        "stalls": 40,
+        "longest_stall_ms": 6_861.3,
+    },
+    "baseline": None,
+    "slower": [],
+    "stalls": [
+        {
+            "cause": "garbage_collection",
+            "thread": "",
+            "place": "",
+            "count": 30,
+            "sum_ms": 60_000.0,
+            "max_ms": 6_861.3,
+            "longest_at": "2026-09-29T10:00:00+00:00",
+        }
+    ],
+    "operations": [OPERATION] * 7,
+    "memory": {"peak": None, "jumps": [], "idle_growth": []},
+    "evidence": [],
+}
+EVIDENCE = {
+    "evidence_id": "stall-20260929T100000Z",
+    "kind": "stall",
+    "taken_at": "2026-09-29T10:00:00+00:00",
+    "trigger": {"duration_ms": 6_861.3, "gc_ms": 6_000.0},
+}
+
+
+@pytest.mark.parametrize("evidence", [[], [EVIDENCE]])
+def test_report_ranks_findings_in_units_and_points_to_the_worst_moment(
+    rpc: FakeRpc, run_cli: RunCli, evidence: list[dict[str, Any]]
+) -> None:
+    rpc.reply("performance.report", {**REPORT, "evidence": evidence})
+
+    code, out, _err = run_cli("performance", "report", "--hours", "48", "--compare", "1.0.0")
+
+    assert code == 0
+    assert rpc.calls == [("performance.report", {"hours": 48, "compare": "1.0.0"})]
+    lines = out.splitlines()
+    assert lines[0].startswith("Performance report for the last 48 hours: 20.0 hours measured")
+    assert "Event Loop stalls: 40 (2.0 per hour), longest 6.9 s" in lines
+    assert "Operations by total time (5 of 7):" in lines
+    operation = next(line for line in lines if line.startswith("- sqlite.sessions.read"))
+    assert "4.0 h total" in operation and "mean 1.8 ms (before 1.0 ms)" in operation
+    assert "  from (known for 9.0 s of it) core.sessions.load 9.0 s" in lines
+    command = (
+        "performance evidence stall-20260929T100000Z"
+        if evidence
+        else "performance history --at 2026-09-29T10:00:00+00:00"
+    )
+    assert lines[-1].startswith(f"Next: vbot {command}")
+
+
+def test_report_fits_one_page_with_long_names(rpc: FakeRpc, run_cli: RunCli) -> None:
+    long = {**OPERATION, "name": "n" * 300}
+    rpc.reply(
+        "performance.report",
+        {
+            **REPORT,
+            "operations": [long] * 20,
+            "slowest": [long] * 20,
+            "queues": [long] * 20,
+            "waits": [long] * 20,
+            "storms": [long] * 20,
+            "slower": [long] * 20,
+            "faster": [long] * 20,
+        },
+    )
+
+    code, out, _err = run_cli("performance", "report")
+
+    assert code == 0 and len(out) <= 10_000
+    assert "Operations by total time" in out and "garbage collection: 30 stalls" in out
+
+
+def test_report_says_when_nothing_was_measured(rpc: FakeRpc, run_cli: RunCli) -> None:
+    rpc.reply("performance.report", {"hours": 24, "period": {"measured_hours": 0, "stalls": 0}})
+
+    assert run_cli("performance", "report")[:2] == (
+        0,
+        "No performance measurements stored for the last 24 hours.\n",
+    )
+    assert run_cli("performance", "report", "--hours", "0")[0] == 2
+
+
+def test_evidence_lists_shows_and_refuses_an_unknown_id(rpc: FakeRpc, run_cli: RunCli) -> None:
+    rpc.reply("performance.evidence", {"evidence": [EVIDENCE]})
+    code, out, _err = run_cli("performance", "evidence")
+    assert code == 0 and "Saved diagnoses: 1" in out
+    assert "stall-20260929T100000Z: the Event Loop stalled for 6.9 s, 6.0 s of it" in out
+
+    code, out, err = run_cli("performance", "evidence", "stall-2")
+    assert code == 1 and "stall-20260929T100000Z" in out + err
+
+    full = {
+        **EVIDENCE,
+        "gauges": {"runs.active": 3},
+        "tasks": [{"name": "run_agent", "count": 4}],
+        "stall": {"duration_ms": 6_861.3, "samples": [{"count": 2, "stack": ["core/x.py:1 f"]}]},
+        "census": {
+            "container_mb": {"dict": 120.5},
+            "types": [{"name": "dict", "count": 9}],
+            "modules": [],
+            "previous_taken_at": None,
+        },
+    }
+    rpc.reply("performance.evidence", full)
+    code, out, _err = run_cli("performance", "evidence", EVIDENCE["evidence_id"])
+    assert code == 0
+    for fact in ("runs.active=3", "core/x.py:1 f", "run_agent count=4", "dict=120.5"):
+        assert fact in out
+
+
+def test_evidence_explains_an_empty_list(rpc: FakeRpc, run_cli: RunCli) -> None:
+    rpc.reply("performance.evidence", {"evidence": []})
+
+    code, out, _err = run_cli("performance", "evidence")
+
+    assert code == 0 and out.startswith("No saved diagnoses.")

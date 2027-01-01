@@ -9,10 +9,11 @@ import {
   noteInvalidation,
   startClientMetrics,
   trackRpc,
+  trackSessionOpen,
 } from '../clientMetrics.js';
 
 class FakeObserver {
-  static supportedEntryTypes = ['longtask'];
+  static supportedEntryTypes = ['longtask', 'long-animation-frame'];
   static instances = [];
 
   constructor(callback) {
@@ -30,9 +31,11 @@ class FakeObserver {
   }
 
   emit(...durations) {
-    this.callback({
-      getEntries: () => durations.map((duration) => ({ duration })),
-    });
+    this.emitEntries(...durations.map((duration) => ({ duration })));
+  }
+
+  emitEntries(...entries) {
+    this.callback({ getEntries: () => entries });
   }
 }
 
@@ -48,22 +51,33 @@ describe('client metrics', () => {
   let clock;
   let reports;
   let stop;
+  let page;
+
+  function setVisibility(state) {
+    page.visibilityState = state;
+    page.dispatchEvent(new Event('visibilitychange'));
+  }
 
   beforeEach(() => {
     vi.useFakeTimers();
+    vi.stubGlobal('requestAnimationFrame', (paint) => setTimeout(paint, 16));
     clock = 1000;
     reports = [];
     FakeObserver.instances = [];
+    page = new EventTarget();
+    page.visibilityState = 'visible';
     stop = startClientMetrics({
       report: async (payload) => reports.push(payload),
       intervalMs: 60_000,
       now: () => clock,
       Observer: FakeObserver,
+      page,
     });
   });
 
   afterEach(() => {
     stop();
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -106,6 +120,7 @@ describe('client metrics', () => {
 
     expect(FakeObserver.instances.map((observer) => observer.type)).toEqual([
       'longtask',
+      'long-animation-frame',
     ]);
     expect(reports).toEqual([
       {
@@ -133,6 +148,63 @@ describe('client metrics', () => {
         },
       },
     ]);
+  });
+
+  it('splits a slow frame by cause and leaves out frames of a hidden page', async () => {
+    const frames = FakeObserver.instances[1];
+    frames.emitEntries({
+      startTime: 1000,
+      duration: 300,
+      styleAndLayoutStart: 1250,
+      scripts: [
+        {
+          invokerType: 'event-listener',
+          duration: 120,
+          forcedStyleAndLayoutDuration: 40,
+        },
+        { invokerType: 'user-callback', duration: 60 },
+      ],
+    });
+    clock = 2000;
+    setVisibility('hidden');
+    clock = 20_000;
+    setVisibility('visible');
+    frames.emitEntries({ startTime: 1900, duration: 18_200 });
+
+    await flush();
+
+    expect(reports[0].histograms['webui.long_animation_frame'].count).toBe(1);
+    const once = (ms) => ({ count: 1, sum_ms: ms, max_ms: ms });
+    expect(reports[0].sources['webui.long_animation_frame']).toEqual({
+      layout: once(90),
+      event_listener: once(80),
+      callback: once(60),
+      other: once(70),
+    });
+  });
+
+  it('measures a Session open until its History is painted, unless the page was hidden', async () => {
+    const shown = trackSessionOpen('loaded');
+    clock += 400;
+    shown();
+    shown();
+    clock += 20;
+    await vi.advanceTimersByTimeAsync(100);
+    const hidden = trackSessionOpen('kept');
+    setVisibility('hidden');
+    clock += 5000;
+    setVisibility('visible');
+    hidden();
+
+    await flush();
+
+    expect(reports[0].histograms['webui.session_open']).toMatchObject({
+      count: 1,
+      sum_ms: 420,
+    });
+    expect(reports[0].sources['webui.session_open']).toEqual({
+      loaded: { count: 1, sum_ms: 420, max_ms: 420 },
+    });
   });
 
   it('measures RPCs through the transport, except untracked ones', async () => {

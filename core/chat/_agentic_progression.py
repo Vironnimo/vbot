@@ -19,6 +19,7 @@ from core.chat._step_commit import FinalAnswer, StepCommit
 from core.chat._step_inputs import StepInputs
 from core.chat._step_outcomes import _combined_interrupted_result, _offered_tool_calls
 from core.chat._step_outcomes import tool_iteration_limit as effective_tool_iteration_limit
+from core.chat._stream_response import measured_model
 from core.chat._tool_results import ToolResultPersistence
 from core.chat._workers import _CHAT_TRANSFORM_WORKERS
 from core.chat.messages import (
@@ -446,6 +447,7 @@ class AgenticProgression:
                             track=track,
                             name="provider response",
                             args={**run_args, "iteration": request_iteration_number},
+                            source=measured_model(target.model_reference),
                         ) as response,
                         _exclude_unsent_request(response),
                     ):

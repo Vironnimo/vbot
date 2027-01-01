@@ -7,7 +7,9 @@ Event Loop stalls and the active recording. ``performance.recording_start`` /
 ``performance.memory`` reads the process tree's private memory. The
 ``performance.allocations_*`` handlers control Python allocation sampling.
 ``performance.heap`` counts the objects the garbage collector tracks, and
-``performance.history`` reads the stored window summaries. File and census
+``performance.history`` reads the stored window summaries,
+``performance.report`` ranks what stands out in them, and
+``performance.evidence`` reads the diagnoses the server saved by itself. File and census
 work runs inside the Runtime-owned performance service, off the Event Loop.
 ``performance.client_report`` merges a WebUI client's batched measurements
 into the process sink under ``webui.*`` names.
@@ -28,6 +30,8 @@ from core.performance import (
     DEFAULT_HEAP_TOP,
     DEFAULT_HISTORY_WINDOWS,
     DEFAULT_RECORDING_SECONDS,
+    DEFAULT_REPORT_HOURS,
+    HISTORY_RETENTION_DAYS,
     MAX_ALLOCATION_SECONDS,
     MAX_HEAP_TOP,
     MAX_HISTORY_NAMES,
@@ -38,6 +42,7 @@ from core.performance import (
     PerformanceService,
     count,
     merge_histogram,
+    record_source,
 )
 from core.utils.timestamps import parse_timestamp
 from server.events import ALLOWED_RESOURCE_KINDS
@@ -59,7 +64,22 @@ CLIENT_TRACK = "webui"
 CLIENT_REPORTS_METRIC = "webui.reports"
 CLIENT_REPORTS_DROPPED_METRIC = "webui.reports_dropped"
 # Client names come from fixed sets so a client cannot grow the metric set.
-CLIENT_HISTOGRAMS = frozenset({"webui.rpc", "webui.long_task", "webui.long_animation_frame"})
+CLIENT_HISTOGRAMS = frozenset(
+    {
+        "webui.rpc",
+        "webui.long_task",
+        "webui.long_animation_frame",
+        "webui.session_open",
+        "webui.first_answer",
+    }
+)
+CLIENT_SOURCES = {
+    "webui.long_animation_frame": frozenset(
+        {"event_listener", "callback", "promise", "script_load", "layout", "other"}
+    ),
+    "webui.session_open": frozenset({"kept", "loaded"}),
+    "webui.first_answer": frozenset({"reasoning", "tool_call", "assistant_output"}),
+}
 CLIENT_COUNTERS = frozenset({"webui.rpc_errors"})
 CLIENT_INVALIDATIONS_PREFIX = "webui.invalidations."
 CLIENT_INVALIDATION_RPCS_PREFIX = "webui.invalidation_rpcs."
@@ -178,6 +198,28 @@ async def _history(state: Any, params: JsonObject) -> JsonObject:
         raise RpcError(RPC_ERROR_INVALID_REQUEST, f"params.{exc}") from exc
 
 
+async def _report(state: Any, params: JsonObject) -> JsonObject:
+    method = "performance.report"
+    _reject_unsupported(params, rpc_request_fields(method), method)
+    hours = _optional_positive_integer(params, "hours", max_value=HISTORY_RETENTION_DAYS * 24)
+    compare = _optional_string(params, "compare")
+    try:
+        return await _performance(state).report(
+            hours=DEFAULT_REPORT_HOURS if hours is None else hours, compare=compare
+        )
+    except ValueError as exc:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"params.{exc}") from exc
+
+
+async def _evidence(state: Any, params: JsonObject) -> JsonObject:
+    method = "performance.evidence"
+    _reject_unsupported(params, rpc_request_fields(method), method)
+    try:
+        return await _performance(state).evidence(_optional_string(params, "evidence_id"))
+    except ValueError as exc:
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, str(exc)) from exc
+
+
 def _optional_timestamp(params: JsonObject, key: str) -> datetime | None:
     value = _optional_string(params, key)
     if value is None:
@@ -216,10 +258,15 @@ _CLIENT_REPORTS = _ReportLimiter(CLIENT_REPORTS_PER_MINUTE)
 
 def _client_report(state: Any, params: JsonObject) -> JsonObject:
     del state
-    _reject_unsupported(params, {"histograms", "counters"}, "performance.client_report")
+    _reject_unsupported(params, {"histograms", "counters", "sources"}, "performance.client_report")
     histograms = _client_section(params, "histograms")
     counters = _client_section(params, "counters")
-    if len(histograms) + len(counters) > MAX_CLIENT_REPORT_NAMES:
+    sources = {
+        (metric, source): _client_source(f"{metric}.{source}", value)
+        for metric, totals in _client_section(params, "sources").items()
+        for source, value in _client_object(f"params.sources.{metric}", totals).items()
+    }
+    if len(histograms) + len(counters) + len(sources) > MAX_CLIENT_REPORT_NAMES:
         raise RpcError(
             RPC_ERROR_INVALID_REQUEST,
             f"a client report carries at most {MAX_CLIENT_REPORT_NAMES} names",
@@ -247,6 +294,12 @@ def _client_report(state: Any, params: JsonObject) -> JsonObject:
                 invalidations += amount
         else:
             skipped.append(name)
+    for (metric, source), (amount, total_ms, max_ms) in sources.items():
+        if source in CLIENT_SOURCES.get(metric, ()):
+            record_source(metric, source, total_ms, count=amount, max_ms=max_ms)
+            accepted += 1
+        else:
+            skipped.append(f"{metric}.{source}")
     rpc = parsed_histograms.get("webui.rpc")
     long_tasks = parsed_histograms.get("webui.long_task")
     count(
@@ -264,10 +317,32 @@ def _client_report(state: Any, params: JsonObject) -> JsonObject:
 
 
 def _client_section(params: JsonObject, key: str) -> JsonObject:
-    value = params.get(key, {})
+    return _client_object(f"params.{key}", params.get(key, {}))
+
+
+def _client_object(name: str, value: Any) -> JsonObject:
     if not isinstance(value, dict):
-        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"params.{key} must be an object")
+        raise RpcError(RPC_ERROR_INVALID_REQUEST, f"{name} must be an object")
     return value
+
+
+def _client_source(name: str, value: Any) -> tuple[int, float, float]:
+    if not isinstance(value, dict) or set(value) != {"count", "sum_ms", "max_ms"}:
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST, f"{name} must be an object with count, max_ms, sum_ms"
+        )
+    amount = _client_amount(name, value["count"])
+    total_ms, max_ms = value["sum_ms"], value["max_ms"]
+    if not (
+        _finite_number(total_ms)
+        and _finite_number(max_ms)
+        and 0 <= max_ms <= MAX_CLIENT_DURATION_MS
+        and 0 <= total_ms <= amount * MAX_CLIENT_DURATION_MS
+    ):
+        raise RpcError(
+            RPC_ERROR_INVALID_REQUEST, f"{name} durations must be finite, non-negative numbers"
+        )
+    return amount, float(total_ms), float(max_ms)
 
 
 def _client_amount(name: str, value: Any) -> int:
@@ -359,5 +434,7 @@ def method_handlers() -> dict[str, RpcMethodHandler]:
         "performance.allocations_stop": _allocations_stop,
         "performance.heap": _heap,
         "performance.history": _history,
+        "performance.report": _report,
+        "performance.evidence": _evidence,
         "performance.client_report": _client_report,
     }

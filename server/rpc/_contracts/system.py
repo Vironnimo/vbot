@@ -5,6 +5,7 @@ exclusions are a deliberate contract, not a wildcard fallback for new methods.
 """
 
 from core.performance import (
+    HISTORY_RETENTION_DAYS,
     MAX_ALLOCATION_SECONDS,
     MAX_HEAP_TOP,
     MAX_HISTORY_NAMES,
@@ -434,6 +435,21 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
         ),
         (),
         "Read bounded retained performance summaries.",
+    ),
+    service(
+        "performance.report",
+        "query",
+        params({"hours": integer(1, HISTORY_RETENTION_DAYS * 24), "compare": _ID}),
+        (),
+        "Rank what stands out in the performance history and compare it with an earlier "
+        "period or build.",
+    ),
+    service(
+        "performance.evidence",
+        "query",
+        params({"evidence_id": _ID}),
+        (),
+        "List the diagnoses the server saved on RAM jumps and long stalls, or read one.",
     ),
     service(
         "performance.memory",

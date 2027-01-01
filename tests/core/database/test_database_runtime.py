@@ -1065,6 +1065,10 @@ async def test_cancelling_an_async_write_waits_for_its_transaction(data_dir: Pat
         database.close()
 
 
+def _notes_on_worker(connection: sqlite3.Connection) -> int:
+    return int(connection.execute("SELECT COUNT(*) FROM notes").fetchone()[0])
+
+
 @pytest.mark.asyncio
 async def test_transactions_are_measured_per_database_on_the_sqlite_track(
     data_dir: Path,
@@ -1082,9 +1086,11 @@ async def test_transactions_are_measured_per_database_on_the_sqlite_track(
         connection.execute("INSERT INTO notes (body) VALUES ('measured')")
 
     try:
+        performance.start()
         performance.start_recording()
         database.write(write, patience_s=1.0)
         assert note_count(database) == 1
+        assert await database.read_async(_notes_on_worker) == 1
         result = await performance.stop_recording()
         metrics = (await performance.snapshot())["metrics"]
     finally:
@@ -1095,7 +1101,16 @@ async def test_transactions_are_measured_per_database_on_the_sqlite_track(
     # The busy attempt is measured as well; it spent real time inside the transaction.
     assert metrics["sqlite.notes.write"]["count"] == 2
     assert metrics["sqlite.notes.write_wait"]["count"] == 2
-    assert metrics["sqlite.notes.read"]["count"] == 1
+    assert metrics["sqlite.notes.read"]["count"] == 2
+    # Each transaction names the function that caused it, also across a worker.
+    (history_file,) = (data_dir / "performance" / "history").glob("*.jsonl")
+    sources = json.loads(history_file.read_text("utf-8"))["sources"]
+    here = f"{__name__}.test_transactions_are_measured_per_database_on_the_sqlite_track"
+    assert {name: row["count"] for name, row in sources["sqlite.notes.write"].items()} == {here: 2}
+    assert {name: row["count"] for name, row in sources["sqlite.notes.read"].items()} == {
+        f"{note_count.__module__}.note_count": 1,
+        f"{__name__}._notes_on_worker": 1,
+    }
     events = json.loads(Path(result["trace_path"]).read_text("utf-8"))["traceEvents"]
     tracks = {e["pid"]: e["args"]["name"] for e in events if e["name"] == "process_name"}
     spans = [(tracks[e["pid"]], e["name"]) for e in events if e["ph"] == "X"]

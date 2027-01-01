@@ -36,6 +36,14 @@ Two Heap Censuses compare tracked object counts by type (`growth`) and shallow s
 - Stalls whose loop samples sit in `IocpProactor._poll` with `loop_cpu_ms` near zero, `gc_ms` 0 and no busy thread, while `process.rss_mb` is far below the process's private bytes, are page faults of a trimmed working set: the loop thread waits for its memory to be paged back in. Check the server's priority class, I/O and memory priority first; a Task Scheduler start at the default task priority lowers all three (`cli/application.md` -> Autostart and server supervision).
 - A stall shows only what the loop thread runs. For a wedged loop, or Tasks that wait forever without blocking it (a hung Run, a deadlocked queue), Python 3.14's `python -m asyncio ps <pid>` lists every Task of the server process with its name and awaiter chain, and `python -m asyncio pstree <pid>` prints them as an await tree. Both read the target process's memory without its Event Loop's cooperation, so they work against a wedged loop; they need the server's user, not administrator rights (verified on Windows). On Windows, redirected `pstree` output needs `python -X utf8`: its box-drawing characters fail in the legacy code page. Long-lived Tasks carry names for this listing (naming rules: `logging.md`).
 
+## Saved Diagnoses
+
+`core/performance/_evidence.py` saves a Diagnosis without being asked, because the moment is over when an operator looks.
+
+- Triggers: the server process's private RAM (`memory.server.uss_mb`, never that of its children) grows by 500 MB within 10 minutes, not counting the first 2 minutes after server start, or a Stall lasts 2 s. Each kind has a cooldown of one hour, which an event at least twice as large breaks.
+- A Diagnosis holds the trigger, build, current gauges, the Sources of the open window, the unfinished asyncio Tasks by coroutine function, the Stall and a Heap Census with shallow container sizes. The census runs for a RAM jump and for a Stall that was at least half garbage collection. It holds the GIL like any census, so the Stall it causes itself never triggers another Diagnosis.
+- It skips the census when another census or an allocation capture is running: the answer would no longer belong to the event.
+
 ## Garbage collection
 
 The `core/performance/_gc.py` callback runs inside the collector on the allocating thread, which might already hold the metric registry's lock. Keep it lock-free. Finalizers can release the GIL while collection is still in progress. Each monitor tick includes elapsed time in the current collection so consecutive stalls share its duration. The monitor drains finished collections from a bounded deque on the Event Loop and records each once in histograms and spans.

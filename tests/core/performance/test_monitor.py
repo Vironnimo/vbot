@@ -15,10 +15,19 @@ from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
+import psutil  # type: ignore[import-untyped]
 import pytest
 
 from core.performance import PerformanceService, _gc, _monitor
-from core.performance._monitor import LoopMonitor, StallRecord, StallThread, code_path, render_stack
+from core.performance import _monitor as monitor_module
+from core.performance._monitor import (
+    LoopMonitor,
+    StallRecord,
+    StallThread,
+    code_path,
+    render_stack,
+    thread_group,
+)
 
 WATCHDOG_THREAD = "vbot-performance-watchdog"
 SPINNER_THREAD = "test-spinner"
@@ -514,3 +523,24 @@ def test_stack_rendering_uses_project_relative_forward_slash_locations() -> None
     assert frames[0].endswith(" test_stack_rendering_uses_project_relative_forward_slash_locations")
     assert code_path(asyncio.__file__) == "asyncio/__init__.py"
     assert code_path("<frozen runpy>") == "<frozen runpy>"
+
+
+def test_library_roots_hold_without_configured_python_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The installed application's launcher sets the search path itself.
+    monkeypatch.setattr(monitor_module.sysconfig, "get_paths", dict)
+    roots = monitor_module._library_roots()  # noqa: SLF001 - resolved once at import.
+    for module in (asyncio, psutil):
+        assert module.__file__ is not None
+        assert Path(module.__file__).resolve().parents[1] in roots
+
+
+def test_threads_of_one_kind_share_a_name() -> None:
+    names = ("vbot-db-sessions_3", "vbot-speech-1", "Thread-12 (run)", "MainThread")
+    assert [thread_group(name) for name in names] == [
+        "vbot-db-sessions",
+        "vbot-speech",
+        "Thread (run)",
+        "MainThread",
+    ]

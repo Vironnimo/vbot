@@ -86,7 +86,7 @@ from core.performance.performance import measure
 from core.utils.file_status import exists_strict
 from core.utils.timestamps import utc_now_timestamp
 from core.utils.version import detect_vbot_version
-from core.utils.workers import BoundedWorkerPool
+from core.utils.workers import BoundedWorkerPool, worker_call_name
 
 _LOGGER = logging.getLogger("vbot.database")
 
@@ -294,9 +294,11 @@ class Database:
         *,
         patience_s: float = WRITE_PATIENCE_S,
     ) -> Result:
-        return await self.run_writer_async(
-            lambda: self.write(operation, patience_s=patience_s), patience_s=patience_s
-        )
+        def write() -> Result:
+            return self.write(operation, patience_s=patience_s)
+
+        write.__qualname__ = worker_call_name(operation)
+        return await self.run_writer_async(write, patience_s=patience_s)
 
     async def run_writer_async[Result](
         self,
@@ -320,6 +322,8 @@ class Database:
             finally:
                 del self._writer_job.deadline
 
+        # The writer pool's measurements name the procedure, not this wrapper.
+        admitted.__qualname__ = worker_call_name(function)
         try:
             return await self._workers.write(admitted, patience_s=patience_s)
         except RuntimeError as exc:

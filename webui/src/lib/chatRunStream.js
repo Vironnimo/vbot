@@ -5,6 +5,8 @@ import { runEventFromServerEvent } from './chatRunStream/serverEvents.js';
 import { formatAgentAddress } from './agentAddress.js';
 import { reconnectBackoffDelay } from './backoff.js';
 import { applyTimelineEvent } from './chatTimeline.js';
+import { isVisibleRunChild } from './chatTimelinePresentation/activity.js';
+import { isAnswerAwaited, noteAnswer } from './clientMetrics.js';
 import { t } from './i18n.js';
 import {
   appendRunEvent,
@@ -27,6 +29,8 @@ import {
 } from './chatState/sessionState.js';
 
 const HEARTBEAT_TIMEOUT_MS = 25_000;
+// The Run parts that tell the user their message is being answered.
+const ANSWER_TYPES = new Set(['reasoning', 'tool_call', 'assistant_output']);
 
 // One projection transport per displayed Session. The server resolves History,
 // replay, partial output and terminal Tool state; this owner only applies keyed
@@ -58,6 +62,7 @@ export function createChatRunStream({
     const connection = connections.get(key);
     if (!connection) return;
     connections.delete(key);
+    noteAnswer(connection.runId);
     clearTimeout(connection.watchdog);
     clearTimeout(connection.retry);
     connection.stream?.close();
@@ -199,6 +204,7 @@ export function createChatRunStream({
               connection.attempt = 0;
               session.streamError = '';
               reconcilePreviews(session);
+              if (isAnswerAwaited(runId)) noteFirstAnswer(session, runId);
               applyState(session, data);
               if (data.terminal) {
                 closeSubscriptionFor(session.key);
@@ -217,6 +223,16 @@ export function createChatRunStream({
       }
     };
     attach();
+  }
+
+  function noteFirstAnswer(session, runId) {
+    const run = session.timelineItems.findLast(
+      (item) => item.type === 'assistant_run' && item.runId === runId,
+    );
+    const answer = run?.items.find(
+      (child) => ANSWER_TYPES.has(child.type) && isVisibleRunChild(child),
+    );
+    if (answer) noteAnswer(runId, answer.type);
   }
 
   function applyState(session, data) {

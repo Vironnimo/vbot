@@ -15,6 +15,7 @@ from core.performance._metrics import (
     OVERFLOW_BUCKET,
     UNDERFLOW_BUCKET,
     MetricRegistry,
+    SourceTotals,
     bucket_bounds,
     bucket_index,
 )
@@ -103,6 +104,25 @@ def test_gauges_keep_last_value_and_raise_gauge_keeps_the_maximum() -> None:
     registry.raise_gauge("peak", 4)
 
     assert registry.gauges() == {"peak": 7, "runs.active": 1}
+
+
+def test_sources_keep_the_largest_and_combine_the_rest() -> None:
+    totals = SourceTotals(max_metrics=1, max_sources=20)
+    for index in range(25):
+        totals.add("test.read", f"f{index}", float(index + 1))
+    totals.add("test.read", "f0", 99.0)
+    totals.add("test.beyond_the_cap", "f", 1.0)
+
+    assert totals.current() == totals.take()
+    for index in range(25):
+        totals.add("test.read", f"f{index}", float(index + 1))
+    sources = totals.take()["test.read"]
+    assert list(sources)[:2] == ["f19", "f18"] and len(sources) == 16
+    # Rows beyond the kept ones and beyond the cap share one row, so sums stay complete.
+    assert list(sources)[-1] == "other"
+    assert sum(row["sum_ms"] for row in sources.values()) == sum(range(1, 26))
+    assert sources["other"]["max_ms"] == 25.0
+    assert totals.take() == {}
 
 
 def test_concurrent_observations_are_all_counted() -> None:

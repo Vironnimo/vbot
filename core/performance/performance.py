@@ -25,22 +25,32 @@ from collections import deque
 from collections.abc import Callable, Collection, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from itertools import chain
 from pathlib import Path
 from time import perf_counter
 from typing import Any, Self
 
 from core.performance._allocation_session import AllocationSession
 from core.performance._errors import PerformanceError, RecordingActiveError, RecordingInactiveError
+from core.performance._evidence import (
+    EVIDENCE_DIRECTORY,
+    EvidenceCollector,
+    list_evidence,
+    read_evidence,
+)
 from core.performance._heap import HeapCensus, census_result, take_census
 from core.performance._history import (
     HISTORY_DIRECTORY,
     MAX_WINDOW_STALLS,
     REASON_INTERVAL,
+    REASON_OPEN,
     REASON_SHUTDOWN,
     WindowStart,
     append_window,
     read_history,
+    stored_windows,
     window_record,
 )
 from core.performance._limits import (
@@ -48,6 +58,7 @@ from core.performance._limits import (
     DEFAULT_HEAP_TOP,
     DEFAULT_HISTORY_WINDOWS,
     DEFAULT_RECORDING_SECONDS,
+    DEFAULT_REPORT_HOURS,
     HISTORY_INTERVAL_SECONDS,
     HISTORY_RETENTION_DAYS,
     MAX_HEAP_TOP,
@@ -66,6 +77,7 @@ from core.performance._metrics import (
     UNDERFLOW_BUCKET,
     HistogramData,
     MetricRegistry,
+    SourceTotals,
     bucket_bounds,
     bucket_index,
 )
@@ -78,22 +90,27 @@ from core.performance._recording import (
     new_recording_id,
     write_recording,
 )
+from core.performance._report import Period, build_report, matches_build
 from core.utils.logging import get_logger
 from core.utils.surrogates import replace_lone_surrogates, without_lone_surrogates
+from core.utils.timestamps import parse_timestamp
 
 _LOGGER = get_logger("performance")
 
 MAX_METRIC_NAMES = 1000
+# CPU time of this process; its sources are the kinds of threads.
+THREAD_CPU = "process.cpu"
 RUNTIME_TRACK = "runtime"
 MAX_RECORDING_EVENTS = 500_000
 RETAINED_STALLS = 50
-HISTORY_MAX_BYTES = 64 * 1024 * 1024
+HISTORY_MAX_BYTES = 96 * 1024 * 1024
 EVENT_LOOP_LAG_METRIC = "event_loop.lag"
 _STALL_WARNING_MS = 1000.0
 _STALL_WARNING_INTERVAL_S = 30.0
 _STALL_WARNING_FRAMES = 5
 _STALL_WARNING_PROJECT_FRAMES = 3
 _GC_SPAN_MIN_MS = 1.0
+_MAX_HOURS = HISTORY_RETENTION_DAYS * 24
 
 
 class _Sink:
@@ -109,15 +126,20 @@ class _Sink:
             self.started_perf = perf_counter()
             self.window_started = self.started_perf
             self.metrics = MetricRegistry(max_names=MAX_METRIC_NAMES)
+            self.sources = SourceTotals()
             self.recording: Recording | None = None
             self.gauge_tracks: dict[str, str] = {}
             self.dropped = 0
             self.drop_warned = False
 
-    def observe(self, metric: str, ms: float, started: float | None = None) -> bool:
+    def observe(
+        self, metric: str, ms: float, started: float | None = None, source: str | None = None
+    ) -> bool:
         if not self.metrics.observe(metric, ms):
             self.drop()
             return False
+        if source is not None:
+            self.sources.add(metric, source, ms)
         recording = self.recording
         if recording is not None and (started is None or started >= recording.started_perf):
             recording.observe(metric, ms)
@@ -203,7 +225,7 @@ _SINK = _Sink()
 class Measurement:
     """Context manager returned by :func:`measure`; usable across awaits."""
 
-    __slots__ = ("_args", "_keep", "_metric", "_name", "_span", "_started", "_track")
+    __slots__ = ("_args", "_keep", "_metric", "_name", "_source", "_span", "_started", "_track")
 
     def __init__(
         self,
@@ -211,8 +233,10 @@ class Measurement:
         track: str | None,
         name: str | None,
         args: dict[str, Any] | None,
+        source: str | None = None,
     ) -> None:
         self._metric = metric
+        self._source = source
         self._track = track
         self._name = name
         self._args = args
@@ -232,7 +256,7 @@ class Measurement:
     def __exit__(self, *_exc_info: object) -> None:
         ended = perf_counter()
         accepted = self._keep and _SINK.observe(
-            self._metric, (ended - self._started) * 1000.0, self._started
+            self._metric, (ended - self._started) * 1000.0, self._started, self._source
         )
         span = self._span
         if span is not None:
@@ -259,6 +283,17 @@ class Measurement:
 def record_duration(metric: str, ms: float) -> None:
     """Add one duration in milliseconds to the ``metric`` histogram."""
     _SINK.observe(metric, ms)
+
+
+def record_source(
+    metric: str, source: str, ms: float, *, count: int = 1, max_ms: float | None = None
+) -> None:
+    """Attribute ``ms`` milliseconds of ``metric`` to ``source`` without a histogram.
+
+    For time that is only known as a sum, such as CPU per thread. Pass
+    ``source`` to :func:`measure` or :func:`record_span` for a timed operation.
+    """
+    _SINK.sources.add(metric, source, ms, count=count, max_ms=max_ms)
 
 
 @dataclass(frozen=True, slots=True)
@@ -365,13 +400,16 @@ def measure(
     track: str | None = None,
     name: str | None = None,
     args: dict[str, Any] | None = None,
+    source: str | None = None,
 ) -> Measurement:
     """Measure the wall-clock duration of a ``with`` block into ``metric``.
 
     The histogram is always updated. With ``track`` and an active recording,
     the block also becomes a span named ``name`` (default: the metric).
+    ``source`` names what caused the block, from the same kind of fixed names
+    as metrics: History Windows then show which sources the metric's time came from.
     """
-    return Measurement(metric, track, name, args)
+    return Measurement(metric, track, name, args, source)
 
 
 def record_span(
@@ -383,15 +421,17 @@ def record_span(
     name: str | None = None,
     args: dict[str, Any] | None = None,
     min_span_ms: float = 0.0,
+    source: str | None = None,
 ) -> None:
     """Record a duration that began at ``started`` (a ``time.perf_counter()`` value).
 
     The histogram is always updated. A span is emitted only with ``track``, an
     active recording that began before ``started``, and at least ``min_span_ms``.
+    ``source`` works as for :func:`measure`.
     """
     end = perf_counter() if ended is None else ended
     ms = (end - started) * 1000.0
-    if not _SINK.observe(metric, ms, started) or track is None or ms < min_span_ms:
+    if not _SINK.observe(metric, ms, started, source) or track is None or ms < min_span_ms:
         return
     recording = _SINK.recording
     if recording is not None:
@@ -433,7 +473,9 @@ class PerformanceService:
         history_interval_s: float | None = HISTORY_INTERVAL_SECONDS,
         history_retention_days: int = HISTORY_RETENTION_DAYS,
         history_max_bytes: int = HISTORY_MAX_BYTES,
+        build: Mapping[str, Any] | None = None,
     ) -> None:
+        self._build = None if build is None else dict(build)
         self._recordings_dir = recordings_dir
         self._history_dir = recordings_dir / HISTORY_DIRECTORY
         self._history_interval_s = history_interval_s
@@ -454,13 +496,14 @@ class PerformanceService:
             on_sample=lambda values: self._memory.schedule(
                 values, recording=self._recording is not None
             ),
+            record_cpu=partial(record_source, THREAD_CPU),
         )
         # Worker pools record their own metrics through this module, so the pool
         # type is imported only once a service exists, never at module import.
         from core.utils.workers import BoundedWorkerPool
 
         self._workers = BoundedWorkerPool(name="performance", max_workers=2)
-        self._memory = MemoryMonitor(self._workers, self._monitor.run_counts, _SINK.memory)
+        self._memory = MemoryMonitor(self._workers, self._monitor.run_counts, self._publish_memory)
         self._stall_lock = threading.Lock()
         self._stalls: deque[dict[str, Any]] = deque(maxlen=RETAINED_STALLS)
         self._last_stall_warning: float | None = None
@@ -474,6 +517,10 @@ class PerformanceService:
         self._census_lock = asyncio.Lock()
         self._allocations = AllocationSession(self._workers, self._census_lock, self.memory)
         self._last_census: HeapCensus | None = None
+        self._evidence_dir = recordings_dir / EVIDENCE_DIRECTORY
+        self._evidence = EvidenceCollector(
+            self._evidence_dir, self._workers, self._census_lock, self._evidence_context
+        )
         self._window_lock = threading.Lock()
         self._window: WindowStart | None = None
         self._pending_window: dict[str, Any] | None = None
@@ -489,6 +536,7 @@ class PerformanceService:
     def start(self) -> None:
         """Start the monitor, watchdog and history windows on the running Event Loop."""
         self._monitor.start()
+        self._evidence.start()
         if self._history_interval_s is None or self._history_task is not None:
             return
         with self._window_lock:
@@ -503,6 +551,7 @@ class PerformanceService:
         self._discard_recording()
         self._monitor.stop()
         self._cancel_task(self._memory.close())
+        self._cancel_task(self._evidence.close())
         self._cancel_task(self._history_task)
         self._history_task = None
         try:
@@ -524,6 +573,9 @@ class PerformanceService:
         await self._allocations.aclose()
         await self._monitor.aclose()
         await self._memory.aclose()
+        diagnosis = self._evidence.close()
+        if diagnosis is not None:
+            await cancel_and_wait(diagnosis)
         task, self._history_task = self._history_task, None
         if task is not None:
             await cancel_and_wait(task)
@@ -582,6 +634,15 @@ class PerformanceService:
             previous, self._last_census = self._last_census, census
         return await self._workers.run(census_result, census, previous, top=top)
 
+    async def evidence(self, evidence_id: str | None = None) -> dict[str, Any]:
+        """Return the diagnoses the service saved by itself, newest first, or one in full."""
+        if evidence_id is None:
+            return {"evidence": await self._workers.run(list_evidence, self._evidence_dir)}
+        record = await self._workers.run(read_evidence, self._evidence_dir, evidence_id)
+        if record is None:
+            raise ValueError("No saved performance diagnosis has this evidence_id")
+        return record
+
     async def history(
         self,
         *,
@@ -616,6 +677,57 @@ class PerformanceService:
             "interval_seconds": self._history_interval_s,
             "retention_days": self._history_retention_days,
             **history,
+        }
+
+    async def report(
+        self, *, hours: int = DEFAULT_REPORT_HOURS, compare: str | None = None
+    ) -> dict[str, Any]:
+        """Rank what stands out in the last ``hours``, including the window still open.
+
+        The baseline is the equally long period before, or every stored window
+        of the build ``compare`` names by version or revision.
+        """
+        if not isinstance(hours, int) or isinstance(hours, bool) or not 1 <= hours <= _MAX_HOURS:
+            raise ValueError(f"hours must be an integer from 1 to {_MAX_HOURS}")
+        return await self._workers.run(self._report, hours, compare)
+
+    def _report(self, hours: int, compare: str | None) -> dict[str, Any]:
+        now = datetime.now(UTC)
+        since = now - timedelta(hours=hours)
+        period, baseline, others = Period(), Period(), Period()
+        complete = True
+        oldest = None if compare is not None else since - timedelta(hours=hours)
+        for window in chain(
+            stored_windows(self._history_dir, since=oldest), filter(None, [self._open_window()])
+        ):
+            if window is None:
+                complete = False
+                continue
+            recent = parse_timestamp(window["ended_at"]) > since
+            if compare is None:
+                target = period if recent else baseline
+            elif matches_build(window.get("build"), compare):
+                target = baseline
+            else:
+                target = period if recent else others
+            try:
+                target.add(window)
+            except KeyError, TypeError, ValueError, AttributeError:
+                complete = False
+        if compare is not None and not baseline.windows:
+            known = {**others.builds, **period.builds}
+            names = ", ".join(" ".join(filter(None, key)) for key in known) or "none"
+            raise ValueError(f"compare must name a build with stored windows; stored: {names}")
+        return {
+            "hours": hours,
+            "compare": compare,
+            "complete": complete,
+            **build_report(period, baseline),
+            "evidence": [
+                row
+                for row in list_evidence(self._evidence_dir)
+                if parse_timestamp(row["taken_at"]) > since
+            ],
         }
 
     def start_recording(
@@ -726,6 +838,7 @@ class PerformanceService:
         with _SINK.lock:
             _SINK.window_started = perf_counter()
             metrics.take_window_gauges()
+            _SINK.sources.take()
             counters = metrics.counters()
         return WindowStart(started_at, metrics.histograms(), counters)
 
@@ -743,9 +856,11 @@ class PerformanceService:
             metrics = _SINK.metrics
             histograms = metrics.histograms()
             with _SINK.lock:
+                # The next window counts from exactly these readings.
                 counters = metrics.counters()
                 _SINK.window_started = perf_counter()
                 gauges, gauges_max = metrics.take_window_gauges()
+                sources = _SINK.sources.take()
             with self._stall_lock:
                 stalls, self._window_stalls = self._window_stalls, []
                 dropped, self._window_stalls_dropped = self._window_stalls_dropped, 0
@@ -763,8 +878,36 @@ class PerformanceService:
                 gauges_max=gauges_max,
                 stalls=stalls,
                 stalls_dropped=dropped,
+                sources=sources,
+                build=self._build,
             )
             self._append_pending_window()
+
+    def _open_window(self) -> dict[str, Any] | None:
+        """Return the window measured so far without ending it."""
+        with self._window_lock:
+            start = self._window
+            if start is None:
+                return None
+            metrics = _SINK.metrics
+            gauges, gauges_max = metrics.window_gauges()
+            with self._stall_lock:
+                stalls = list(self._window_stalls)
+                dropped = self._window_stalls_dropped
+            return window_record(
+                start,
+                ended_at=datetime.now(UTC),
+                reason=REASON_OPEN,
+                process_started_at=_SINK.started_at,
+                histograms=metrics.histograms(),
+                counters=metrics.counters(),
+                gauges=gauges,
+                gauges_max=gauges_max,
+                stalls=stalls,
+                stalls_dropped=dropped,
+                sources=_SINK.sources.current(),
+                build=self._build,
+            )
 
     def _append_pending_window(self) -> None:
         """Publish the retained window; only success releases its measurements."""
@@ -776,6 +919,19 @@ class PerformanceService:
             max_bytes=self._history_max_bytes,
         )
         self._pending_window = None
+
+    def _publish_memory(self, values: dict[str, float], phase: str | None, started: float) -> None:
+        _SINK.memory(values, phase, started)
+        self._evidence.observe_memory(values)
+
+    def _evidence_context(self) -> dict[str, Any]:
+        return {
+            "process_started_at": _SINK.started_at.isoformat(),
+            "build": self._build,
+            "gauges": _SINK.metrics.gauges(),
+            # What the window so far spent its time on.
+            "sources": _SINK.sources.current(),
+        }
 
     def _snapshot(self) -> dict[str, Any]:
         with self._stall_lock:
@@ -922,6 +1078,7 @@ class PerformanceService:
         recording = _SINK.recording
         if recording is not None:
             recording.add_stall(record, stall.started_perf, RUNTIME_TRACK)
+        self._evidence.observe_stall(record, stall.started_perf)
         if stall.duration_ms >= _STALL_WARNING_MS:
             self._warn_stall(stall)
 
