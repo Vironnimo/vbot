@@ -24,6 +24,7 @@ from contextlib import suppress
 from datetime import UTC, timezone
 from typing import Any
 
+from core.tools._argument_repair import coerce_boolean
 from core.tools._calendar_call import (
     ATTENDEES_FIELD,
     LONG_TEXT,
@@ -69,6 +70,8 @@ UNADVERTISED_PARAMETERS: dict[str, Any] = {
     # The names of requested attendees; the handler refuses them.
     ATTENDEES_FIELD: {"type": "array", "items": {"type": "string"}},
     "original_start": {"type": "string", "minLength": 1},
+    # An exact id needs the stored record to distinguish a series from a one-off.
+    "single_events": {"type": "boolean"},
 }
 
 WINDOW_ACTIONS = frozenset({"list", "find_free_time"})
@@ -194,7 +197,6 @@ _BEFORE_KEYS = frozenset(
 _PROMPT_KEYS = frozenset({"prompt", "instruction", "instructions", "task", "actionprompt"})
 _INERT_KEYS = frozenset(
     {
-        "singleevents",
         "sendupdates",
         "sendnotifications",
         "colorid",
@@ -202,7 +204,6 @@ _INERT_KEYS = frozenset(
         "guestscanmodify",
         "guestscaninviteothers",
         "guestscanseeotherguests",
-        "showdeleted",
     }
 )
 _CALENDAR_KEYS = frozenset({"calendarid", "calendar", "calendarname"})
@@ -262,6 +263,7 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
     if normalized.get("query") is None or normalized.get("query") == "":
         normalized.pop("query", None)
     _omit_placeholders(normalized)
+    listing = normalized.get("action") in ("list", "search")
     action = _read_action(normalized, reminder)
     if action == "delete" and (offsets or reminder is not None):
         raise ToolContractError(
@@ -288,7 +290,11 @@ def normalize_calendar_arguments(contract: ToolContract, arguments: Any) -> Any:
     if action in WINDOW_ACTIONS:
         _read_window(normalized, problems)
     elif action in {"get", "search"}:
-        if "title" in normalized and "query" not in normalized:
+        if action == "get" and not listing:
+            # An exact get can echo stale event fields. Only a listing requested a filter.
+            if "cursor" not in normalized:
+                normalized.pop("query", None)
+        elif "title" in normalized and "query" not in normalized:
             normalized["query"] = normalized.pop("title")
         for name in CHANGE_FIELDS:
             normalized.pop(name, None)
@@ -449,8 +455,34 @@ def _action_word(value: Any) -> Any:
 
 
 def _read_extras(arguments: dict[str, Any], action: str | None) -> None:
+    unsupported: list[str] = []
     for key in list(arguments):
         word = spelling(key)
+        if word in {"singleevents", "showdeleted"}:
+            value = arguments.pop(key)
+            if action not in {"list", "search", "get"} or value in (None, ""):
+                continue
+            enabled = coerce_boolean(value)
+            if enabled is None:
+                unsupported.append(f"{key} needs true or false. Omit it for the usual results.")
+            elif word == "showdeleted" and enabled:
+                unsupported.append(
+                    "showDeleted cannot include deleted events. To see removed occurrences, "
+                    "use get with the series id."
+                )
+            elif word == "singleevents" and action == "list" and not enabled:
+                unsupported.append(
+                    "list expands recurring events and cannot use singleEvents=false. "
+                    'For one entry per series across all dates, use {"action":"search"}.'
+                )
+            elif word == "singleevents" and action == "search" and enabled:
+                unsupported.append(
+                    "search returns one entry per series and cannot use singleEvents=true. "
+                    "Use list with time_min and time_max to see individual occurrences."
+                )
+            elif word == "singleevents" and action == "get":
+                arguments["single_events"] = enabled
+            continue
         if (
             word == "visibility"
             and action in {"create", "update"}
@@ -485,6 +517,8 @@ def _read_extras(arguments: dict[str, Any], action: str | None) -> None:
                     REFUSAL_PREFIX + f'there is one local calendar; "{key}" cannot select '
                     "another. Use this Tool only if the local calendar is intended."
                 )
+    if unsupported:
+        raise ToolContractError(REFUSAL_PREFIX + " ".join(unsupported))
 
 
 def _take_attendees(arguments: dict[str, Any], action: str | None) -> list[str]:

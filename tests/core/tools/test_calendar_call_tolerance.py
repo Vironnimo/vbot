@@ -238,6 +238,35 @@ def test_query_dialects_search(tool: CalendarTool, call: dict[str, Any]) -> None
     assert "occurrences: 1" in text and "title: Dentist" in text
 
 
+def test_listing_flags_must_match_the_requested_view(tool: CalendarTool) -> None:
+    series = tool.service.create_event(
+        title="Visit", start="2030-01-01", rrule="FREQ=DAILY;COUNT=3"
+    )
+    tool.succeeded({"action": "delete", "id": f"{series.id}_20300102"})
+    window = {"action": "list", "time_min": "2030-01-01"}
+    expected = tool.call(window)[0]
+    assert expected["data"]["occurrences"] == 2
+    assert tool.call({**window, "singleEvents": "true", "show_deleted": False})[0] == expected
+    for options in ({"showDeleted": True}, {"single_events": "false"}, {"showDeleted": "maybe"}):
+        tool.refused({**window, **options})
+    search = {"action": "search"}
+    tool.refused({**search, "singleEvents": True})
+    grouped, _ = tool.call({**search, "singleEvents": False})
+    assert grouped["data"]["events"] == 1
+    visit = f"{series.id}_20300103"
+    for action in ("list", "search"):
+        by_id = {"action": action, "id": series.id}
+        tool.refused({**by_id, "singleEvents": True})
+        tool.refused({**by_id, "id": visit, "single_events": False})
+        tool.refused({**by_id, "original_start": "2030-01-03", "singleEvents": False})
+        assert visit in tool.succeeded(
+            {**by_id, "original_start": "2030-01-03", "singleEvents": True}
+        )
+        assert series.id in tool.succeeded({**by_id, "single_events": False})
+    one = tool.service.create_event(title="One", start="2030-02-01")
+    assert one.id in tool.succeeded({"action": "list", "id": one.id, "singleEvents": True})
+
+
 @pytest.mark.parametrize(("action", "duration"), [("find_free", 246), ("freebusy", "4.1h")])
 def test_free_time_dialects_find_free_time(
     tool: CalendarTool, action: str, duration: str | int
