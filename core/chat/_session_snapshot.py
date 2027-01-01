@@ -34,6 +34,8 @@ from core.sessions import (
 )
 from core.sessions.history import PROJECT_TOOL_MESSAGE_NAME, image_reference_stats
 
+_INLINE_HISTORY_LIMIT = 256
+
 
 class _HistoryWrite(Protocol):
     def __call__(self, *, since: SessionReadCursor) -> Awaitable[SessionReadBatch | None]: ...
@@ -281,11 +283,12 @@ class _SessionSnapshot:
                 if message.role == "assistant" and message.usage is not None:
                     self.session_usage = add_session_turn_usage(self.session_usage, message.usage)
             arrived = batch.active_messages
+            trim = self.pending_edit_message_id is None and _should_trim_history(
+                self.active_lineage, arrived
+            )
             self.active_lineage.extend(arrived)
             self.cursor = batch.cursor
-            if self.pending_edit_message_id is None and any(
-                message.role == "compaction_checkpoint" for message in arrived
-            ):
+            if trim:
                 await self._trim_history()
         self._arrived_note_ids.update(
             message.id
@@ -295,10 +298,35 @@ class _SessionSnapshot:
 
     async def _trim_history(self) -> None:
         """Release superseded Context even when many checkpoints land in one Run."""
+        previous = self.active_lineage
         self.active_lineage, self.prefix = await _CHAT_TRANSFORM_WORKERS.run(
-            _trimmed_history, self.active_lineage, self.prefix
+            _trimmed_history, previous, self.prefix
         )
-        self._weighed_messages = self._retained_bytes = 0
+        if self.active_lineage is not previous:
+            self._weighed_messages = self._retained_bytes = 0
+
+
+def _should_trim_history(previous: Sequence[ChatMessage], arrived: Sequence[ChatMessage]) -> bool:
+    """Skip unnecessary trims but leave long history scans to the transform worker."""
+    if len(arrived) > _INLINE_HISTORY_LIMIT or any(
+        message.role == "compaction_checkpoint" for message in arrived
+    ):
+        return True
+    if not any(message.role == "assistant" and message.usage is not None for message in arrived):
+        return False
+    # A Context window can arrive later than the first Usage measurement.
+    # Stop at the preceding measurement so repeated appends stay incremental.
+    has_window = any(assistant_context_window(message) for message in arrived)
+    for index, message in enumerate(reversed(previous)):
+        if index == _INLINE_HISTORY_LIMIT or message.role == "compaction_checkpoint":
+            return True
+        if (
+            message.role == "assistant"
+            and message.usage is not None
+            and (not has_window or assistant_context_window(message))
+        ):
+            return False
+    return False
 
 
 def _trimmed_history(
