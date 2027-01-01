@@ -1157,6 +1157,48 @@ describe('CronView', () => {
     expect(enableCronJobMock).toHaveBeenCalledWith('job-paused');
   });
 
+  it('refreshes a stale reminder offer and waits for a new choice', async () => {
+    const job = cronJob({
+      cron_expression: '0 9 * * *',
+      can_convert_to_reminder: true,
+      reminder_revision: 'first',
+      reminder_fixed_timezone: 'Europe/Berlin',
+    });
+    listCronJobsMock.mockResolvedValueOnce({ jobs: [job] }).mockResolvedValue({
+      jobs: [
+        {
+          ...job,
+          reminder_revision: 'second',
+          reminder_fixed_timezone: 'Europe/Paris',
+        },
+      ],
+    });
+    convertCronToReminderMock.mockRejectedValue({ code: 'settings_conflict' });
+    mountView({ navigation: createStandaloneNavigation([job.id, 'settings']) });
+    await waitForCondition(() =>
+      document.body.textContent.includes('Europe/Berlin'),
+    );
+    buttonByText(t('calendar.convert')).click();
+    await waitForCondition(() =>
+      document.body.textContent.includes('Europe/Paris'),
+    );
+    expect(convertCronToReminderMock).toHaveBeenCalledExactlyOnceWith(
+      job.id,
+      'first',
+    );
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ variant: 'error' }),
+    );
+    buttonByText(t('calendar.convert')).click();
+    await waitForCondition(
+      () => convertCronToReminderMock.mock.calls.length === 2,
+    );
+    expect(convertCronToReminderMock).toHaveBeenLastCalledWith(
+      job.id,
+      'second',
+    );
+  });
+
   it('enables and deletes jobs from their row context menu without selecting them', async () => {
     listCronJobsMock.mockResolvedValue({
       jobs: [
@@ -1164,6 +1206,7 @@ describe('CronView', () => {
           id: 'job-active',
           status: 'active',
           can_convert_to_reminder: true,
+          reminder_revision: 'offered-schedule',
           reminder_fixed_timezone: 'Europe/Berlin',
         }),
         cronJob({ id: 'job-paused', status: 'paused' }),
@@ -1249,7 +1292,10 @@ describe('CronView', () => {
     await waitForCondition(
       () => convertCronToReminderMock.mock.calls.length === 1,
     );
-    expect(convertCronToReminderMock).toHaveBeenCalledWith('job-active');
+    expect(convertCronToReminderMock).toHaveBeenCalledWith(
+      'job-active',
+      'offered-schedule',
+    );
 
     await waitForCondition(
       () =>

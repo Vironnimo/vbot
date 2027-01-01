@@ -283,6 +283,11 @@ async def _convert_to_reminder(state: Any, params: JsonObject) -> JsonObject:
         "automation.convert_to_reminder",
     )
     job_id = _required_string(params, "id")
+    expected_revision = (
+        _required_string(params, "expected_reminder_revision")
+        if "expected_reminder_revision" in params
+        else None
+    )
     service = _calendar_service(state)
     cron = state.runtime.cron_service
     try:
@@ -290,7 +295,12 @@ async def _convert_to_reminder(state: Any, params: JsonObject) -> JsonObject:
             await service.load()
             (event, job), uncertain = await cron_change_result(
                 convert_to_reminder(
-                    service, cron, job_id, actor=_mutation_actor(), operator=is_ssh_operator()
+                    service,
+                    cron,
+                    job_id,
+                    actor=_mutation_actor(),
+                    operator=is_ssh_operator(),
+                    expected_revision=expected_revision,
                 )
             )
     except CronStorageError as exc:

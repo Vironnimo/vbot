@@ -144,6 +144,8 @@ export default Object.freeze({
     'A converted reminder stays on {zone} time even if the application time zone changes.',
   'calendar.converted': 'Calendar reminder created.',
   'calendar.errors.convert': 'The Automation could not be converted.',
+  'calendar.errors.conversionChanged':
+    'The schedule changed. Review the Automation before converting it to a reminder.',
   'calendar.form.appointment': 'Appointment',
   'calendar.form.entryKind': 'Entry type',
   'calendar.form.startOfDay': 'Remind at midnight',

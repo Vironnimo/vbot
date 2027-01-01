@@ -117,17 +117,22 @@ export function createJobActions(
 
   function convertToReminder(job) {
     if (!job?.can_convert_to_reminder || mutating.size) return;
+    const revision = job.reminder_revision;
     return autosaveContext.requestTransition(async () => {
+      if (mutating.size) return;
       if (
-        mutating.size ||
-        !context.jobs.find((item) => item.id === job.id)
-          ?.can_convert_to_reminder
-      )
+        context.jobs.find((item) => item.id === job.id)?.reminder_revision !==
+        revision
+      ) {
+        context.showToast(t('calendar.errors.conversionChanged'), 'error');
         return;
+      }
       mutating.add(job.id);
       state.convertingJobId = job.id;
       try {
-        const result = await changeJob(job, convertCronToReminder);
+        const result = await changeJob(job, (id) =>
+          convertCronToReminder(id, revision),
+        );
         if (!context.destroyed) onConverted(job.id);
         reportCronChange(context.onToast, result, {
           id: job.id,
@@ -135,7 +140,12 @@ export function createJobActions(
         });
         await context.loadJobs({ silent: true, external: true });
       } catch (error) {
-        context.showToast(t('calendar.errors.convert'), 'error', error);
+        if (error?.code === 'settings_conflict') {
+          context.showToast(t('calendar.errors.conversionChanged'), 'error');
+          await context.loadJobs({ silent: true, external: true });
+        } else {
+          context.showToast(t('calendar.errors.convert'), 'error', error);
+        }
       } finally {
         state.convertingJobId = '';
         mutating.delete(job.id);

@@ -428,7 +428,20 @@ async def test_reminder_creation_and_conversion_preserve_the_job(
     jobs = (await rpc_result(state, "automation.list"))["jobs"]
     offered = next(item for item in jobs if item["id"] == job.id)
     assert offered["reminder_fixed_timezone"] == "Europe/Berlin"
-    result = await rpc_result(state, "automation.convert_to_reminder", id=job.id)
+    confirmation = {"id": job.id, "expected_reminder_revision": offered["reminder_revision"]}
+    for expression, zone in [
+        ("0 10 * * *", "Europe/Berlin"),
+        (job.cron_expression, "Europe/Paris"),  # Same UTC instant, different fixed zone.
+    ]:
+        current = await cron.update_job(job.id, cron_expression=expression)
+        service.set_timezone(zone)
+        cron.set_timezone(zone)
+        stale = await rpc_error(state, "automation.convert_to_reminder", **confirmation)
+        assert stale["code"] == "settings_conflict"
+        assert cron.get_job(job.id) == current and len(service.list_events()) == 1
+    service.set_timezone("Europe/Berlin")
+    cron.set_timezone("Europe/Berlin")
+    result = await rpc_result(state, "automation.convert_to_reminder", **confirmation)
     assert result["event"]["tz_name"] == offered["reminder_fixed_timezone"]
     assert result["event"]["rrule"] == "FREQ=MONTHLY;BYMONTHDAY=15"
     assert result["event"]["kind"] == "reminder"

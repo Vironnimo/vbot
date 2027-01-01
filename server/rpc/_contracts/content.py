@@ -553,7 +553,15 @@ SERVICE_DEFINITIONS: tuple[ServiceDefinition, ...] = (
     service(
         "automation.convert_to_reminder",
         "execute",
-        _ID_PARAMS,
+        params(
+            {
+                "id": _ID,
+                "expected_reminder_revision": nonempty(
+                    "The reminder_revision of the displayed Automation schedule."
+                ),
+            },
+            ("id",),
+        ),
         ("calendar", "cron"),
         "Convert a time-based Automation into a personal reminder while keeping its job.",
     ),
