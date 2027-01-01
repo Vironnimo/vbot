@@ -330,7 +330,8 @@ def test_pruning_keeps_the_newest_recordings_by_start_and_spares_unfinished_writ
         mtime = int(datetime(2026, 9, 20 - index, tzinfo=UTC).timestamp()) * 1_000_000_000
         for path in (trace, _write_summary(tmp_path, recording_id, index + 1)):
             os.utime(path, ns=(mtime, mtime))
-    # Traces without a summary: one left by a crash, one whose write is still running.
+    # Neither a summary without a trace nor a trace without a summary is usable.
+    os.utime(_write_summary(tmp_path, "perf_00000000000c", 30), ns=(0, 0))
     for recording_id, written in (("perf_00000000000a", 8), ("perf_00000000000b", 10)):
         trace = tmp_path / f"{recording_id}{TRACE_SUFFIX}"
         trace.write_text("{}", encoding="utf-8")
@@ -342,6 +343,8 @@ def test_pruning_keeps_the_newest_recordings_by_start_and_spares_unfinished_writ
 
     assert sorted(path.name for path in tmp_path.iterdir()) == [
         "notes.txt",
+        "perf_000000000001.summary.json",
+        "perf_000000000001.trace.json",
         "perf_000000000002.summary.json",
         "perf_000000000002.trace.json",
         "perf_000000000003.summary.json",
@@ -351,17 +354,18 @@ def test_pruning_keeps_the_newest_recordings_by_start_and_spares_unfinished_writ
     assert [entry["recording_id"] for entry in list_recordings(tmp_path, limit=10)] == [
         "perf_000000000003",
         "perf_000000000002",
+        "perf_000000000001",
     ]
 
     # Even after a backwards clock jump, stop must return a usable trace path.
     recording = _recording()
     recording.started_at = datetime(2026, 8, 1, tzinfo=UTC)
     recording.close(101.0, "requested")
-    # One slot still belongs to the unfinished trace from October.
     result = write_recording(recording, tmp_path, keep=3)
     assert Path(result["trace_path"]).is_file()
     assert [entry["recording_id"] for entry in list_recordings(tmp_path, limit=10)] == [
         "perf_000000000003",
+        "perf_000000000002",
         recording.recording_id,
     ]
 

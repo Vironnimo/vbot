@@ -755,11 +755,13 @@ class PerformanceService:
             # Retention must see each earlier publication's complete pair,
             # rather than ranking an in-flight trace by its write time.
             async with self._recording_write_lock:
+                retry = self._failed_recording
                 result = await self._workers.run(
                     write_recording,
                     recording,
                     self._recordings_dir,
                     keep=self._retained_recordings,
+                    retry=retry.recording_id if retry is not None else None,
                 )
         except Exception as error:
             _LOGGER.error(
