@@ -354,13 +354,15 @@ def test_a_one_step_read_returns_what_the_rows_hold_in_query_order() -> None:
             (2, 'a "quoted"\n\x00 \U0001f600', 0.1 + 0.2),
             (1, "[1]", None),
             (2**53 + 1, "", 1.0),
+            (3, "0.3", float("inf")),
         ]
         connection.executemany("INSERT INTO item VALUES (?, ?, ?)", rows)
         query = "SELECT position, body, size FROM item WHERE position > ? ORDER BY position DESC"
         columns = ("position", "body", "size")
         read = read_rows_at_once(connection, columns, query, (0,))
         assert [tuple(row.values()) for row in read] == sorted(rows, reverse=True)
-        assert [tuple(row) for row in read] == [columns] * 3
+        assert isinstance(read[0]["size"], float)
+        assert [tuple(row) for row in read] == [columns] * len(rows)
         assert read_rows_at_once(connection, columns, query, (2**60,)) == []
 
 

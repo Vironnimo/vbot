@@ -23,7 +23,18 @@ def read_rows_at_once(
     result column in order; each must be an SQL identifier and hold text, a
     number or NULL, since JSON carries no BLOB.
     """
+    expressions = ", ".join(columns)
+    if sqlite3.sqlite_version_info < (3, 53, 4):
+        # The Linux runtime (3.53.1) rounds REALs to 15 digits in json_array.
+        # Use 17 for round trips, ! to keep 1.0 a float and 0 for JSON-safe infinity.
+        # LIMIT -1 prevents flattening into the aggregate, so the type check
+        # and the value share one evaluation of each source expression.
+        sql = f"SELECT {expressions} FROM ({sql}) LIMIT -1"
+        expressions = ", ".join(
+            f"CASE typeof({name}) WHEN 'real' THEN json(printf('%!0.17g', {name})) ELSE {name} END"
+            for name in columns
+        )
     row = connection.execute(
-        f"SELECT json_group_array(json_array({', '.join(columns)})) FROM ({sql})", tuple(params)
+        f"SELECT json_group_array(json_array({expressions})) FROM ({sql})", tuple(params)
     ).fetchone()
     return [dict(zip(columns, values, strict=True)) for values in json.loads(row[0])]
