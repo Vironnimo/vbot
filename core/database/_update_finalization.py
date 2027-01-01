@@ -412,7 +412,7 @@ def finalize_update_snapshot(
                 require_no_maintenance(data_dir)
                 if snapshot_id not in retained_snapshot_ids(data_dir):
                     raise DatabaseUnavailableError("the update checkpoint was released")
-                if not _make_room(data_dir, needed):
+                if not _make_room(data_dir, needed, specs=known_specs):
                     raise DatabaseUnavailableError("insufficient compact update snapshot reserve")
             staging.mkdir(mode=0o700)
             try:

@@ -43,6 +43,7 @@ from core.database import (
     restore_data_snapshot,
     snapshot_root,
     snapshot_summaries,
+    unregister_database,
 )
 from core.database import config_backups as config_backups_module
 from core.database import snapshots as snapshots_module
@@ -62,6 +63,7 @@ from tests.core.database.database_test_support import (
     note_count,
     notes_spec,
     pin_journal_mode,
+    raw_execute,
     rewrite_manifest,
     rewrite_marker,
     snapshot_with_notes,
@@ -1067,6 +1069,37 @@ def test_a_full_disk_removes_killed_copies_then_the_oldest_snapshots_but_keeps_t
     assert create_data_snapshot(data_dir, reason="test") is None
     assert read_snapshot_health(data_dir)["reason"] == "insufficient snapshot reserve"
     assert list_data_snapshots(data_dir) == [published]
+
+    # Later copies with matching sizes can be incomplete recovery points.
+    # Losing the last good one would leave nothing to restore on failure.
+    with monkeypatch.context() as space:
+        space.setattr(snapshots_module.shutil, "disk_usage", real_disk_usage)
+        write_document(data_dir, "settings.json", '{"theme":"dark"}')
+        damaged_db = snapshot_with_notes(data_dir, "five")
+        damaged_json = snapshot_with_notes(data_dir, "six")
+    raw_execute(damaged_db / "notes.db", "UPDATE notes SET body = 'oops' WHERE body = 'five'")
+    write_document(damaged_json / "documents", "settings.json", '{"theme":"lite"}')
+    assert _status_snapshot_ids(data_dir) == [damaged_json.name, damaged_db.name, published.name]
+    assert create_data_snapshot(data_dir, reason="full disk") is None
+    assert list_data_snapshots(data_dir) == [published]
+
+
+def test_space_pressure_keeps_a_copy_the_current_registration_can_restore(
+    data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    name = "ext.demo.notes"
+    original = snapshot_with_notes(data_dir, "original", name=name)
+    unregister_database(data_dir, name)
+    replacement = snapshot_with_notes(data_dir, "replacement", name=name)
+    unregister_database(data_dir, name)
+    restore_data_snapshot(data_dir, original)
+    with pytest.raises(DatabaseFormatError):
+        restore_data_snapshot(data_dir, replacement, check_only=True)
+
+    usage = snapshots_module.shutil.disk_usage(data_dir)
+    monkeypatch.setattr(snapshots_module.shutil, "disk_usage", lambda path: usage._replace(free=0))
+    assert create_data_snapshot(data_dir, reason="full disk") is None
+    assert restore_data_snapshot(data_dir, original, check_only=True).databases == (name,)
 
 
 def test_only_the_staging_of_interrupted_attempts_is_removed(

@@ -12,8 +12,8 @@ newer vBot of the same manifest version stay usable for automatic restore and
 update rollback of an older one. Verification works per database member: a
 restore candidate for one database needs only that member to verify. A snapshot
 as a whole verifies only when every database member and every document does.
-Snapshots are published atomically; retention prunes only after a verified
-snapshot was published.
+Snapshots are published atomically. Reclamation before publication protects
+the newest fully verified snapshot. Normal retention runs after publication.
 """
 
 from __future__ import annotations
@@ -105,6 +105,7 @@ from core.database._snapshot_verification import (
 from core.database._staging import remove_staging_locked, snapshot_staging_path
 from core.database.errors import (
     DatabaseCorruptError,
+    DatabaseFormatError,
     DatabaseUnavailableError,
 )
 from core.database.marker import (
@@ -450,12 +451,14 @@ def snapshot_inventory(
     ]
 
 
-def _inventory_entries(data_dir: Path) -> list[tuple[Path, SnapshotManifest]]:
+def _inventory_entries(
+    data_dir: Path, *, strict: bool = False
+) -> list[tuple[Path, SnapshotManifest]]:
     return sorted(
         (
             (child, manifest)
             for child in _published_children(data_dir)
-            if (manifest := _shallow_manifest(data_dir, child)) is not None
+            if (manifest := _shallow_manifest(data_dir, child, strict=strict)) is not None
         ),
         key=lambda item: capture_order(item[1]),
         reverse=True,
@@ -468,13 +471,16 @@ def read_snapshot_summary(data_dir: Path, snapshot_dir: Path) -> dict[str, Any] 
     return None if manifest is None else snapshot_summary(manifest)
 
 
-def _shallow_manifest(data_dir: Path, snapshot_dir: Path) -> SnapshotManifest | None:
+def _shallow_manifest(
+    data_dir: Path, snapshot_dir: Path, *, strict: bool = False
+) -> SnapshotManifest | None:
     try:
         manifest = read_manifest(data_dir, snapshot_dir)
         if manifest is not None and _snapshot_files_present(snapshot_dir, manifest):
             return manifest
     except OSError, DatabaseUnavailableError:
-        pass
+        if strict:
+            raise
     return None
 
 
@@ -608,7 +614,7 @@ def create_data_snapshot(
                 for name in marker.databases
                 if exists_strict(canonical_database_path(data_dir, name))
             ) + documents_size(data_dir)
-            if not _make_room(data_dir, needed):
+            if not _make_room(data_dir, needed, specs=known_specs, cancelled=cancelled):
                 _record_snapshot_health(
                     data_dir, "degraded", reason="insufficient snapshot reserve"
                 )
@@ -903,7 +909,13 @@ def _latest_update_snapshot_ids(entries: list[tuple[Path, SnapshotManifest]]) ->
 
 
 def _make_room(
-    data_dir: Path, needed: int, *, reclaim: bool = True, space_at: Path | None = None
+    data_dir: Path,
+    needed: int,
+    *,
+    specs: Mapping[str, DatabaseSpec] | None = None,
+    cancelled: Callable[[], bool] | None = None,
+    reclaim: bool = True,
+    space_at: Path | None = None,
 ) -> bool:
     """Keep enough space beside the reserve, optionally reclaiming older snapshots.
 
@@ -920,17 +932,37 @@ def _make_room(
         return True
     if not reclaim:
         return False
-    try:
-        entries = _inventory_entries(data_dir)
-    except DatabaseUnavailableError:
-        return False
-    if not entries:
-        return False
+    from core.database.recovery import _restore_data_snapshot_locked
+
+    entries = _inventory_entries(data_dir, strict=True)
     retained |= _latest_update_snapshot_ids(entries)
-    retained.add(entries[0][1].snapshot_id)
+    # A byte-for-byte intact copy can still belong to a previous registration.
+    # Keep everything back to the first full restore plan that succeeds here.
+    for child, manifest in entries:
+        if cancelled is not None and cancelled():
+            raise _SnapshotCancelledError
+        retained.add(manifest.snapshot_id)
+        try:
+            _restore_data_snapshot_locked(
+                data_dir,
+                child,
+                specs=(specs or {}).values(),
+                names=None,
+                documents=True,
+                retire_unlisted=False,
+                cause="snapshot capacity check",
+                check_only=True,
+            )
+        except DatabaseCorruptError, DatabaseFormatError:
+            continue
+        break
+    else:
+        return False
     removed: list[str] = []
     try:
         for child, manifest in reversed(entries):
+            if cancelled is not None and cancelled():
+                raise _SnapshotCancelledError
             if manifest.snapshot_id in retained:
                 continue
             remove_tree(child, within=root)
