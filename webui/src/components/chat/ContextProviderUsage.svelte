@@ -70,6 +70,9 @@
     </p>
   {/if}
   {#if balance}<p>{balance}</p>{/if}
+  {#if observation?.warning && (windows.length || balance)}
+    <p>{observation.warning}</p>
+  {/if}
 </section>
 
 <style>

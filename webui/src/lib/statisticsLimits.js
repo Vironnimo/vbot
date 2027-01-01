@@ -318,6 +318,7 @@ export function usageHistorySummary(samples) {
       targets.add(providerUsageTargetKey(snapshot));
       if (
         snapshot?.error ||
+        snapshot?.warning ||
         (!snapshot?.credits?.enabled &&
           !Number.isFinite(snapshot?.credits?.balance) &&
           (!Array.isArray(snapshot?.windows) || snapshot.windows.length === 0))
@@ -326,7 +327,7 @@ export function usageHistorySummary(samples) {
           sampledAt: sample.sampled_at,
           connection: snapshot?.connection,
           account: snapshot?.account || 'default',
-          error: snapshot?.error,
+          error: snapshot?.error || snapshot?.warning,
         });
       }
     }

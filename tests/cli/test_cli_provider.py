@@ -241,6 +241,7 @@ def test_provider_status_shows_the_provider_connections(
             {
                 "connection": "github-copilot:oauth",
                 "display_name": "GitHub Copilot",
+                "warning": "Partial reading",
                 "windows": [
                     {
                         "label": "Chat",
@@ -274,6 +275,7 @@ def test_provider_status_shows_the_provider_connections(
             },
             [
                 "- GitHub Copilot (github-copilot:oauth)  plan: -",
+                "  warning: Partial reading",
                 "  - Chat: unlimited reset_at=-",
                 "  - Premium: used=0% remaining=100% reset_at=-",
                 "  - API: used=50% remaining=50% reset_at=- units=1000001/2000002 requests",
@@ -472,6 +474,7 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                         {"connection": "broken:api-key", "error": "timeout"},
                         {
                             "connection": "github-copilot:oauth",
+                            "warning": "Partial reading",
                             "windows": [
                                 {"label": "Chat", "used_percent": 0, "unlimited": True},
                                 {
@@ -512,6 +515,7 @@ def test_provider_enable_requires_a_connection_for_a_multi_connection_provider(
                 "  openrouter:api-key: credits: 14.25 USD",
                 "  ollama-cloud:api-key: credits: <0.01 USD",
                 "  broken:api-key: error: timeout",
+                "  github-copilot:oauth: warning: Partial reading",
                 "  github-copilot:oauth: - Chat: unlimited reset_at=-",
                 "  github-copilot:oauth: - Chat: used=50% remaining=50% reset_at=- "
                 "remaining_units=50 interactions",

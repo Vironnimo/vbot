@@ -95,6 +95,9 @@
         {/if}
       </div>
     </div>
+    {#if snapshot.warning}
+      <p class="stats-limit-card__warning">{snapshot.warning}</p>
+    {/if}
     {#if snapshot.error || (!snapshot.windows.length && !credits)}
       <p class="stats-limit-card__unavailable">
         {snapshot.error ?? t('statistics.limits.unavailable')}
@@ -218,8 +221,10 @@
     font-size: var(--fs-label-sm);
     font-variant-numeric: tabular-nums;
   }
+  .stats-limit-card__warning,
   .stats-limit-card__unavailable {
     margin: 0;
+    overflow-wrap: anywhere;
     font-size: var(--fs-body-sm);
     color: var(--text-lo);
   }

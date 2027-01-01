@@ -272,14 +272,26 @@ describe('statisticsLimits usage history', () => {
             windows: [],
             credits: { enabled: false, balance: 0, unit: 'USD' },
           },
+          {
+            connection: 'openrouter:api-key',
+            account: 'other',
+            windows: [{ label: 'cap', used_percent: 50 }],
+            warning: 'Partial reading',
+          },
         ],
       },
     ];
 
     expect(usageHistorySummary(withError)).toMatchObject({
       samples: 4,
-      targets: 3,
+      targets: 4,
       failures: [
+        {
+          sampledAt: '2026-07-25T13:00:00Z',
+          connection: 'openrouter:api-key',
+          account: 'other',
+          error: 'Partial reading',
+        },
         {
           sampledAt: '2026-07-25T13:00:00Z',
           connection: 'openai:subscription',

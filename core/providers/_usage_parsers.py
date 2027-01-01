@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from datetime import UTC, datetime
 from math import isfinite
@@ -113,17 +114,41 @@ def _parse_copilot_usage(
     quota_snapshots = body.get("quota_snapshots") if isinstance(body, Mapping) else None
     reset_at = _date_to_iso(body.get("quota_reset_date")) if isinstance(body, Mapping) else None
     windows: list[UsageWindow] = []
+    conflicts: list[str] = []
     if isinstance(quota_snapshots, Mapping):
         for snapshot_key, label in (("premium_interactions", "Premium"), ("chat", "Chat")):
             window = _copilot_window(quota_snapshots.get(snapshot_key), label, reset_at)
-            if window is not None:
+            if window is None:
+                continue
+            if conflict := _copilot_conflict(window):
+                conflicts.append(conflict)
+            else:
                 windows.append(window)
+    warning = " ".join(conflicts) or None
+    if warning and not windows:
+        raise UsageFetchError(warning)
     return ProviderUsageSnapshot(
         connection=connection_id,
         account=account,
         display_name=display_name,
         plan=_copilot_plan(body),
         windows=windows,
+        warning=warning,
+    )
+
+
+def _copilot_conflict(window: UsageWindow) -> str | None:
+    remaining, total = window.remaining_units, window.total_units
+    if window.unlimited or window.used_percent is None or remaining is None or not total:
+        return None
+    # Allow rounding or truncation to a whole percentage point. If we
+    # derived the percentage from the counts, they necessarily agree.
+    percent = 100.0 - window.used_percent
+    if abs(percent - remaining / total * 100.0) <= 1.0:
+        return None
+    return (
+        f"Conflicting {window.label} quota readings "
+        f"({percent:g}% remaining, {remaining:g} of {total:g} interactions remaining)."
     )
 
 
@@ -321,6 +346,7 @@ def _parse_minimax_usage(
     if not isinstance(model_remains, list):
         raise UsageFetchError("Unsupported response shape")
     by_model: dict[str, UsageWindow] = {}
+    conflicts: set[str] = set()
     for entry in model_remains:
         if not isinstance(entry, Mapping):
             continue
@@ -342,9 +368,13 @@ def _parse_minimax_usage(
             unit="requests",
         )
         if by_model.setdefault(name, window) != window:
-            raise UsageFetchError("Unsupported response shape")
-    if not by_model:
-        raise UsageFetchError("Unsupported response shape")
+            conflicts.add(name)
+    warning = None
+    if conflicts:
+        names = ", ".join(json.dumps(name) for name in sorted(conflicts))
+        warning = f"Conflicting quota readings for {names}."
+    if not by_model or len(conflicts) == len(by_model):
+        raise UsageFetchError(warning or "Unsupported response shape")
 
     # Equal readings do not establish a shared pool. Keep one measurement
     # per Model even when its siblings report the same value or disappear.
@@ -353,7 +383,8 @@ def _parse_minimax_usage(
         account=account,
         display_name=display_name,
         plan=_first_string(body, _MINIMAX_PLAN_KEYS) if isinstance(body, Mapping) else None,
-        windows=[by_model[name] for name in sorted(by_model)],
+        windows=[by_model[name] for name in sorted(by_model.keys() - conflicts)],
+        warning=warning,
     )
 
 
@@ -393,9 +424,13 @@ def _parse_openrouter_usage(
     total_usage = (
         _as_number(credits_data.get("total_usage")) if isinstance(credits_data, Mapping) else None
     )
-    if total_credits is None or total_usage is None or not isfinite(total_credits - total_usage):
-        raise UsageFetchError("Unsupported response shape")
-    credits = UsageCredits(enabled=True, balance=total_credits - total_usage, unit="USD")
+    credits = None
+    if (
+        total_credits is not None
+        and total_usage is not None
+        and isfinite(total_credits - total_usage)
+    ):
+        credits = UsageCredits(enabled=True, balance=total_credits - total_usage, unit="USD")
 
     key_data = key_body.get("data") if isinstance(key_body, Mapping) else None
     windows: list[UsageWindow] = []
@@ -403,12 +438,15 @@ def _parse_openrouter_usage(
         window = _openrouter_window(key_data)
         if window is not None:
             windows.append(window)
+    if credits is None and not windows:
+        raise UsageFetchError("Unsupported response shape")
     return ProviderUsageSnapshot(
         connection=connection_id,
         account=account,
         display_name=display_name,
         windows=windows,
         credits=credits,
+        warning="Account balance unknown." if credits is None else None,
     )
 
 
